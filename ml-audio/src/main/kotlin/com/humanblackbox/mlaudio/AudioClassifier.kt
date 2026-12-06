@@ -1,13 +1,18 @@
 package com.humanblackbox.mlaudio
 
+import android.content.Context
+import android.content.res.AssetFileDescriptor
 import com.humanblackbox.core.CLASS_COUNT
 import com.humanblackbox.core.CLASS_LABELS
 import com.humanblackbox.core.Detection
 import com.humanblackbox.core.EventType
 import com.humanblackbox.core.Modality
 import org.tensorflow.lite.Interpreter
+import java.io.FileInputStream
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.channels.FileChannel
 import kotlin.system.measureNanoTime
 
 /**
@@ -20,7 +25,7 @@ import kotlin.system.measureNanoTime
  */
 class AudioClassifier(
     private val interpreter: Interpreter,
-    override val modelVersion: String = "audio-perch-at-v2-int8",
+    override val modelVersion: String = DEFAULT_MODEL_VERSION,
 ) : ModalityClassifier {
 
     override val modality: Modality = Modality.AUDIO
@@ -86,5 +91,42 @@ class AudioClassifier(
         const val HOP_SAMPLES = 7_680 // 480 ms
         const val FRAME_COUNT = 96
         const val MEL_BINS = 64
+        private const val DEFAULT_MODEL_VERSION = "audio-perch-at-v2-int8"
+
+        /** Loads the optional bundled model; returns null when it is absent or invalid. */
+        fun fromAsset(
+            context: Context,
+            assetPath: String = "models/audio.tflite",
+            modelVersion: String? = null,
+        ): AudioClassifier? {
+            val interpreter = loadInterpreter(context, assetPath) ?: return null
+            return AudioClassifier(interpreter, modelVersion ?: DEFAULT_MODEL_VERSION)
+        }
+
+        private fun loadInterpreter(context: Context, assetPath: String): Interpreter? {
+            var descriptor: AssetFileDescriptor? = null
+            try {
+                val fd = context.assets.openFd(assetPath)
+                descriptor = fd
+                return FileInputStream(fd.fileDescriptor).use { stream ->
+                    val buffer: ByteBuffer = stream.channel.map(
+                        FileChannel.MapMode.READ_ONLY,
+                        fd.startOffset,
+                        fd.length,
+                    )
+                    Interpreter(buffer)
+                }
+            } catch (e: IOException) {
+                return null
+            } catch (e: RuntimeException) {
+                return null
+            } finally {
+                try {
+                    descriptor?.close()
+                } catch (e: IOException) {
+                    // Closing an already-consumed optional asset is not fatal.
+                }
+            }
+        }
     }
 }

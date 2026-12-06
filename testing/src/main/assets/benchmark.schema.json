@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:humanblackbox:testing:benchmark:1.0.0",
+  "title": "Human BlackBox device benchmark record",
+  "description": "Operator-supplied device benchmark record. Every measurement is entered by an operator from a real device run. null, \"TBD\" and [] mean unmeasured; this schema defines no performance thresholds and does not assert that a benchmark ran.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "record_id",
+    "device_model",
+    "os_version",
+    "app_version",
+    "model_ids",
+    "asset_ids",
+    "modality",
+    "sample_count",
+    "latency_ms",
+    "source_label",
+    "captured_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0",
+      "description": "Version of this protocol; must match BenchmarkProtocol.SCHEMA_VERSION."
+    },
+    "record_id": {
+      "type": ["string", "null"],
+      "description": "Operator identifier for the record; \"TBD\" or null when unassigned."
+    },
+    "device_model": {
+      "type": ["string", "null"],
+      "description": "Operator-supplied target hardware model; \"TBD\" or null when no device was supplied."
+    },
+    "os_version": {
+      "type": ["string", "null"],
+      "description": "Operator-supplied Android OS version and build; \"TBD\" or null when unmeasured."
+    },
+    "app_version": {
+      "type": ["string", "null"],
+      "description": "Operator-supplied app/build identifier under test; \"TBD\" or null when unbuilt."
+    },
+    "model_ids": {
+      "type": "object",
+      "description": "Model identifiers or local paths per modality supplied by the operator; null or \"TBD\" for modalities with no supplied artifact.",
+      "required": ["audio", "motion", "vision", "fusion"],
+      "properties": {
+        "audio": { "type": ["string", "null"] },
+        "motion": { "type": ["string", "null"] },
+        "vision": { "type": ["string", "null"] },
+        "fusion": { "type": ["string", "null"] }
+      }
+    },
+    "asset_ids": {
+      "type": "object",
+      "description": "Identifiers or checksums of the exact assets used by the run.",
+      "required": ["model_bundle", "dataset_manifest", "class_map"],
+      "properties": {
+        "model_bundle": { "type": ["string", "null"] },
+        "dataset_manifest": { "type": ["string", "null"] },
+        "class_map": { "type": ["string", "null"] }
+      }
+    },
+    "modality": {
+      "type": ["string", "null"],
+      "enum": ["AUDIO", "MOTION", "VISION", "FUSION", null],
+      "description": "Modality measured by the run; null when no run occurred."
+    },
+    "sample_count": {
+      "type": ["integer", "null"],
+      "minimum": 0,
+      "description": "Number of operator-measured samples; null when unmeasured."
+    },
+    "latency_ms": {
+      "type": "object",
+      "description": "Descriptive latency statistics and raw samples in milliseconds. Statistics must be computed by the operator from raw_samples_ms; null or \"TBD\" means unmeasured.",
+      "required": ["mean_ms", "p95_ms", "max_ms", "raw_samples_ms"],
+      "properties": {
+        "mean_ms": { "type": ["number", "null"], "minimum": 0 },
+        "p95_ms": { "type": ["number", "null"], "minimum": 0, "description": "Nearest-rank p95." },
+        "max_ms": { "type": ["number", "null"], "minimum": 0 },
+        "raw_samples_ms": {
+          "type": ["array", "null"],
+          "items": { "type": "number", "minimum": 0 },
+          "description": "Raw operator-measured samples; [] when unmeasured."
+        }
+      }
+    },
+    "source_label": {
+      "type": ["string", "null"],
+      "description": "Label of the source run, command and operator; \"TBD\" or null when unlabelled."
+    },
+    "captured_at": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "ISO-8601 date-time with explicit offset or Z; \"TBD\" or null when unrecorded."
+    }
+  }
+}

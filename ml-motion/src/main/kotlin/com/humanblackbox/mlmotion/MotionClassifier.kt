@@ -1,5 +1,7 @@
 package com.humanblackbox.mlmotion
 
+import android.content.Context
+import android.content.res.AssetFileDescriptor
 import com.humanblackbox.core.CLASS_COUNT
 import com.humanblackbox.core.CLASS_LABELS
 import com.humanblackbox.core.ClassProbability
@@ -7,6 +9,10 @@ import com.humanblackbox.core.Detection
 import com.humanblackbox.core.Modality
 import com.humanblackbox.sensors.ImuSample
 import org.tensorflow.lite.Interpreter
+import java.io.FileInputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import kotlin.math.sqrt
 import kotlin.system.measureNanoTime
 
@@ -22,7 +28,7 @@ import kotlin.system.measureNanoTime
  */
 class MotionClassifier(
     private val interpreter: Interpreter,
-    override val modelVersion: String = "motion-tcn-gru-attn-v2-int8",
+    override val modelVersion: String = DEFAULT_MODEL_VERSION,
 ) : ModalityClassifier {
 
     override val modality: Modality = Modality.MOTION
@@ -82,5 +88,42 @@ class MotionClassifier(
         const val WINDOW_STEPS = 32
         const val FEATURES = 9
         private const val ALPHA = 0.8f
+        private const val DEFAULT_MODEL_VERSION = "motion-tcn-gru-attn-v2-int8"
+
+        /** Loads the optional bundled model; returns null when it is absent or invalid. */
+        fun fromAsset(
+            context: Context,
+            assetPath: String = "models/motion.tflite",
+            modelVersion: String? = null,
+        ): MotionClassifier? {
+            val interpreter = loadInterpreter(context, assetPath) ?: return null
+            return MotionClassifier(interpreter, modelVersion ?: DEFAULT_MODEL_VERSION)
+        }
+
+        private fun loadInterpreter(context: Context, assetPath: String): Interpreter? {
+            var descriptor: AssetFileDescriptor? = null
+            try {
+                val fd = context.assets.openFd(assetPath)
+                descriptor = fd
+                return FileInputStream(fd.fileDescriptor).use { stream ->
+                    val buffer: ByteBuffer = stream.channel.map(
+                        FileChannel.MapMode.READ_ONLY,
+                        fd.startOffset,
+                        fd.length,
+                    )
+                    Interpreter(buffer)
+                }
+            } catch (e: IOException) {
+                return null
+            } catch (e: RuntimeException) {
+                return null
+            } finally {
+                try {
+                    descriptor?.close()
+                } catch (e: IOException) {
+                    // Closing an already-consumed optional asset is not fatal.
+                }
+            }
+        }
     }
 }

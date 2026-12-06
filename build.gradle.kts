@@ -23,6 +23,7 @@ plugins {
 //   :ml-motion TCN + GRU + temporal attention motion model
 //   :ml-vision YOLO11-nano + pose keypoints
 //   :ml-fusion learned explainable multimodal temporal fusion
+//   :localruntime local-only deterministic heuristic runtime for the Compose UI
 //   :data      Room/encrypted SQLite, DataStore, evidence store, uploads
 //   :cloud     Firebase FCM + Firestore + Auth, Docker/Kubernetes only
 //   :testing   unit + instrumented tests, benchmarking harness
@@ -36,6 +37,6 @@ plugins {
 
 tasks.register("printModules") {
     doLast {
-        println("Human BlackBox v2 modules: core sensors ml-audio ml-motion ml-vision ml-fusion data cloud testing scripts app")
+        println("Human BlackBox v2 modules: core sensors ml-audio ml-motion ml-vision ml-fusion localruntime data cloud testing scripts app")
     }
 }

@@ -1,5 +1,7 @@
 package com.humanblackbox.mlfusion
 
+import android.content.Context
+import android.content.res.AssetFileDescriptor
 import com.humanblackbox.core.Action
 import com.humanblackbox.core.CLASS_COUNT
 import com.humanblackbox.core.CLASS_LABELS
@@ -10,6 +12,10 @@ import com.humanblackbox.core.EventType
 import com.humanblackbox.core.Explanation
 import com.humanblackbox.core.Modality
 import org.tensorflow.lite.Interpreter
+import java.io.FileInputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import kotlin.math.exp
 import kotlin.math.max
 
@@ -26,7 +32,7 @@ import kotlin.math.max
  */
 class FusionEngine(
     private val interpreter: Interpreter,
-    val modelVersion: String = "fusion-cnn-gru-attn-v2-int8",
+    val modelVersion: String = DEFAULT_MODEL_VERSION,
 ) {
     private var consecutiveHigh = 0
     private var consecutiveLow = 0
@@ -125,5 +131,42 @@ class FusionEngine(
         val FEATURES = 3 * (CLASS_COUNT + 1) + 3 // 8 probabilities per modality + global metadata
         val OUTPUT_SIZE = 1 + CLASS_COUNT + 3
         val MODALITIES = listOf(Modality.AUDIO, Modality.MOTION, Modality.VISION)
+        private const val DEFAULT_MODEL_VERSION = "fusion-cnn-gru-attn-v2-int8"
+
+        /** Loads the optional bundled model; returns null when it is absent or invalid. */
+        fun fromAsset(
+            context: Context,
+            assetPath: String = "models/fusion.tflite",
+            modelVersion: String? = null,
+        ): FusionEngine? {
+            val interpreter = loadInterpreter(context, assetPath) ?: return null
+            return FusionEngine(interpreter, modelVersion ?: DEFAULT_MODEL_VERSION)
+        }
+
+        private fun loadInterpreter(context: Context, assetPath: String): Interpreter? {
+            var descriptor: AssetFileDescriptor? = null
+            try {
+                val fd = context.assets.openFd(assetPath)
+                descriptor = fd
+                return FileInputStream(fd.fileDescriptor).use { stream ->
+                    val buffer: ByteBuffer = stream.channel.map(
+                        FileChannel.MapMode.READ_ONLY,
+                        fd.startOffset,
+                        fd.length,
+                    )
+                    Interpreter(buffer)
+                }
+            } catch (e: IOException) {
+                return null
+            } catch (e: RuntimeException) {
+                return null
+            } finally {
+                try {
+                    descriptor?.close()
+                } catch (e: IOException) {
+                    // Closing an already-consumed optional asset is not fatal.
+                }
+            }
+        }
     }
 }

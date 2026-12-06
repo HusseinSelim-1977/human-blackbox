@@ -1,11 +1,16 @@
 # Implementation Plan — Human BlackBox v2
 
-**Status: guidance only.** All 11 Gradle modules have build files and source
+**Status: guidance only.** All 12 Gradle modules have build files and source
 skeletons, but v2 has not been compiled, run, benchmarked or deployed here.
-There is no Gradle wrapper/SDK, dataset with licenses, model artifact, Firebase
-configuration, target hardware or measured result in this checkout. Every
-metric is **TBD / unmeasured** until an operator supplies inputs and records a
-command, environment and provenance with the result.
+No-download `gradlew` shims, wrapper metadata and local tool scripts are
+present; there is no installed Gradle/wrapper JAR, SDK, dataset with licenses,
+model artifact, Firebase configuration, target hardware or measured result in
+this checkout. Java 27 on `PATH` is outside the JDK 17–21 range supported by
+AGP 8.5.2 / Gradle 8.7 / Kotlin 2.0.20 and blocks any build here. Firebase
+config (including any Firebase database setup), dataset provisioning, target
+hardware and device benchmarks are out of scope; no database instructions are
+provided. Every metric is **TBD / unmeasured** until an operator supplies
+inputs and records a command, environment and provenance with the result.
 
 > **Assistive tool only — not authoritative emergency detection.** No automatic
 > emergency calls are implemented or authorized. Any such feature needs explicit
@@ -16,6 +21,8 @@ without downloading data or inventing results. Design references:
 [`ARCHITECTURE.md`](./ARCHITECTURE.md), [`PHASED_PLAN.md`](./PHASED_PLAN.md),
 [`EVALUATION_PLAN.md`](./EVALUATION_PLAN.md), [`MODEL_CARDS.md`](./MODEL_CARDS.md),
 [`DEPLOYMENT_GUIDE.md`](./DEPLOYMENT_GUIDE.md),
+[`OPERATOR_PROVISIONING.md`](./OPERATOR_PROVISIONING.md) (exact operator build
+and device-benchmark commands),
 [`../scripts/README.md`](../scripts/README.md).
 
 ## 1. Exact file tree (checkout snapshot)
@@ -30,6 +37,15 @@ module boundaries below. Generated, VCS and cache directories are omitted.
 ├── build.gradle.kts
 ├── settings.gradle.kts
 ├── gradle.properties
+├── gradlew                         # no-download shim; delegates to installed Gradle
+├── gradlew.bat                     # no-download shim
+├── gradle/wrapper/
+│   ├── README.md
+│   └── gradle-wrapper.properties   # metadata only; no committed wrapper JAR
+├── local.properties.example        # template for machine-local sdk.dir
+├── tools/
+│   ├── check_v2_build.sh
+│   └── detect-android-sdk.sh
 ├── .gitignore
 ├── config/
 │   ├── __init__.py
@@ -57,6 +73,11 @@ module boundaries below. Generated, VCS and cache directories are omitted.
 ├── ml-fusion/
 │   ├── build.gradle.kts
 │   └── src/main/kotlin/com/humanblackbox/mlfusion/FusionEngine.kt
+├── localruntime/
+│   ├── build.gradle.kts
+│   └── src/main/kotlin/com/humanblackbox/localruntime/
+│       ├── HeuristicLocalModelRuntime.kt  # deterministic local fallback
+│       └── LocalModelLoader.kt            # optional asset binding only
 ├── data/
 │   ├── build.gradle.kts
 │   ├── src/main/AndroidManifest.xml
@@ -113,9 +134,11 @@ module boundaries below. Generated, VCS and cache directories are omitted.
 │   ├── CONTRACTS.md
 │   ├── DEPLOYMENT_GUIDE.md
 │   ├── EVALUATION_PLAN.md
+│   ├── FRONTEND_RUNTIME.md
 │   ├── FUSION_STRATEGY_REPORT.md
 │   ├── IMPLEMENTATION_PLAN.md
 │   ├── MODEL_CARDS.md
+│   ├── OPERATOR_PROVISIONING.md
 │   ├── MODALITY_CALIBRATION.md
 │   ├── PHASED_PLAN.md
 │   ├── ROADMAP.md
@@ -199,8 +222,8 @@ not as v2 sources. `backup/` is historical and is not part of the build.
 
 ## 2. Module dependency order
 
-Build bottom-up; Gradle resolves this automatically, and `./gradlew printModules`
-lists the 11 included projects once a wrapper is supplied.
+Build bottom-up; Gradle resolves this automatically, and `sh gradlew printModules`
+lists the 12 included projects once an installed Gradle toolchain is supplied.
 
 ```text
 :core                         shared contracts, config, flags, audit log
@@ -228,9 +251,13 @@ a runtime dependency of `:app`.
   false). Repositories are `google()` + Maven Central with
   `FAIL_ON_PROJECT_REPOS`; no repository may add its own.
 - Android libraries compile against SDK 34, `minSdk 29`; the app targets SDK 34
-  with application id `com.humanblackbox.humanblackbox.v2`, JDK 17, Compose.
-  `gradle.properties` pins the SDK location and JVM/cache settings; these are
-  environment assumptions, not verified capabilities.
+  with application id `com.humanblackbox.humanblackbox.v2`, Java 17
+  source/target compatibility and Kotlin `jvmTarget = "17"`, with Compose.
+  The build JVM must be JDK 17 (preferred) or 21: Java 27 on `PATH` here is
+  outside the range supported by AGP 8.5.2 / Gradle 8.7 / Kotlin 2.0.20 and is
+  a blocking prerequisite. `gradle.properties` pins JVM/cache settings; these
+  are environment assumptions, not verified capabilities. SDK location belongs
+  in machine-local `local.properties`, not in committed files.
 - Key libraries: Kotlin coroutines 1.8.1, serialization-json 1.6.3, TFLite
   2.16.1 in each `:ml-*`, Room 2.6.1 with KSP in `:data`, DataStore 1.1.1,
   security-crypto 1.1.0-alpha06, WorkManager 2.9.0, Firebase messaging/
@@ -246,8 +273,12 @@ a runtime dependency of `:app`.
   `usesCleartextTraffic="false"`. `:cloud` also declares `INTERNET`. No call
   permission and no automatic-call path exists. A foreground-service
   declaration and the gyro/capture plumbing remain Phase 3 work.
-- There is no Gradle wrapper or installed SDK in this checkout; all Gradle
-  commands below are instructions for an operator-supplied environment.
+- No-download Gradle shims are present, but no installed Gradle 8.7, SDK or
+  supported JDK is in this checkout; all Gradle commands below are instructions
+  for an operator-supplied environment. The exact environment variables,
+  JDK/SDK/Gradle checks, six asset paths with provenance requirements, and build
+  and real-device benchmark commands are in
+  [`OPERATOR_PROVISIONING.md`](./OPERATOR_PROVISIONING.md).
 
 ## 4. Interfaces to preserve
 
@@ -332,9 +363,13 @@ python3 -m compileall -q scripts/python
 python3 scripts/python/validate_repo.py           # layout, links, no invented metric claims
 python3 -m pytest tests/ -q                       # baseline suite; reported count is not a v2 result
 
-# Only after SDK/wrapper and toolchain are supplied:
-./gradlew printModules assemble test lint
-./gradlew :testing:test
+# Read-only preflight: reports Java 27 as unsupported until JDK 17/21 is supplied
+bash tools/check_v2_build.sh
+
+# Only after SDK, installed Gradle 8.7 and a supported JDK are supplied:
+java -version                       # confirm 17.x or 21.x, not 27.x
+sh gradlew printModules assemble test lint
+sh gradlew :testing:test
 ```
 
 1. Unit tests: tensor shapes and unknown-class handling for each head, fusion
@@ -359,11 +394,11 @@ python3 -m pytest tests/ -q                       # baseline suite; reported cou
 | Phase | Work | Gate / blocker |
 |---|---|---|
 | 0 | Field validation (`validate_repo.py`), link and claim checks | Passes offline; no build or measurement implied |
-| 1 | Supply SDK/wrapper/JDK; reconcile fusion shape; compile all modules, unit tests, lint | All 11 modules build and shape test passes / toolchain and shape mismatch |
+| 1 | Supply SDK 34, Gradle 8.7 and JDK 17/21 (Java 27 blocks preflight); reconcile fusion shape; compile all modules, unit tests, lint | All 12 modules build and shape test passes / toolchain, JDK and shape mismatch |
 | 2 | Supply licensed datasets, train and export artifacts with recorded checksums | Artifacts load in TFLite and licenses attached / no data, licenses or TensorFlow |
 | 3 | Wire sensors, permissions, visible indicator, consent UI, encrypted evidence | Consent denial blocks capture; evidence deletable / no device or service plumbing |
 | 4 | Load interpreters, implement detection/hysteresis/SOS and local alert | Tensor contracts and cancel path tested / depends on Phases 1–3 |
-| 5 | Wire FCM/Firestore, consent-gated upload and cloud boundary | Payload metadata-only; upload denied without consent / no Firebase config or rules |
+| 5 | Verify local alert/privacy boundary; any cloud work is operator-owned (no Firebase database instructions) | Payload metadata-only; upload denied without consent / no Firebase config or database setup |
 | 6 | Calibrate on operator data; execute [`EVALUATION_PLAN.md`](./EVALUATION_PLAN.md); soak and privacy audit | Budgets agreed and met with provenance / no hardware or labeled test split |
 | 7 | Supervised limited field trial with approval and incident review | Explicit go decision; stop on safety regression / ethics, legal and participants |
 

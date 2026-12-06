@@ -1,0 +1,36 @@
+{
+  "_comment": "Template only: replace every OPERATOR_SUPPLIED value with a real, license-checked record; null checksums mean absent (optional). This template does not describe a verified model.",
+  "schema_version": 1,
+  "license": "OPERATOR_SUPPLIED_LICENSE_ID",
+  "provenance": {
+    "source": "OPERATOR_SUPPLIED_DATASET_OR_VENDOR_RECORD",
+    "dataset_manifest": "OPERATOR_SUPPLIED_MANIFEST_OR_OMIT",
+    "conversion": "OPERATOR_SUPPLIED_CONVERSION_RECORD_OR_OMIT"
+  },
+  "assets": [
+    {
+      "path": "models/audio.tflite",
+      "checksum_sha256": null
+    },
+    {
+      "path": "models/motion.tflite",
+      "checksum_sha256": null
+    },
+    {
+      "path": "models/vision_detector.tflite",
+      "checksum_sha256": null
+    },
+    {
+      "path": "models/vision_pose.tflite",
+      "checksum_sha256": null
+    },
+    {
+      "path": "models/vision_temporal.tflite",
+      "checksum_sha256": null
+    },
+    {
+      "path": "models/fusion.tflite",
+      "checksum_sha256": null
+    }
+  ]
+}

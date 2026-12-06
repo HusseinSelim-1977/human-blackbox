@@ -1,5 +1,7 @@
 package com.humanblackbox.mlvision
 
+import android.content.Context
+import android.content.res.AssetFileDescriptor
 import com.humanblackbox.core.CLASS_COUNT
 import com.humanblackbox.core.CLASS_LABELS
 import com.humanblackbox.core.ClassProbability
@@ -7,6 +9,10 @@ import com.humanblackbox.core.Detection
 import com.humanblackbox.core.Modality
 import com.humanblackbox.sensors.VisionFrame
 import org.tensorflow.lite.Interpreter
+import java.io.FileInputStream
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.system.measureNanoTime
@@ -28,7 +34,7 @@ class VisionClassifier(
     private val detector: Interpreter,
     private val pose: Interpreter,
     private val temporalHead: Interpreter,
-    override val modelVersion: String = "vision-yolo11n-pose-v2-int8",
+    override val modelVersion: String = DEFAULT_MODEL_VERSION,
 ) {
     val modality: Modality = Modality.VISION
 
@@ -108,5 +114,63 @@ class VisionClassifier(
         const val KEYPOINTS = 17
         const val MAX_BOXES = 20
         private const val SMOOTHING = 0.65f
+        private const val DEFAULT_MODEL_VERSION = "vision-yolo11n-pose-v2-int8"
+
+        /**
+         * Loads all three optional bundled models; returns null if any is absent
+         * or invalid, releasing any interpreters already opened.
+         */
+        fun fromAsset(
+            context: Context,
+            detectorPath: String = "models/vision_detector.tflite",
+            posePath: String = "models/vision_pose.tflite",
+            temporalPath: String = "models/vision_temporal.tflite",
+            modelVersion: String? = null,
+        ): VisionClassifier? {
+            val interpreters = listOf(detectorPath, posePath, temporalPath)
+                .map { path -> loadInterpreter(context, path) }
+            val (detector, pose, temporal) = interpreters
+            if (detector == null || pose == null || temporal == null) {
+                closeAll(interpreters.filterNotNull())
+                return null
+            }
+            return VisionClassifier(detector, pose, temporal, modelVersion ?: DEFAULT_MODEL_VERSION)
+        }
+
+        private fun loadInterpreter(context: Context, assetPath: String): Interpreter? {
+            var descriptor: AssetFileDescriptor? = null
+            try {
+                val fd = context.assets.openFd(assetPath)
+                descriptor = fd
+                return FileInputStream(fd.fileDescriptor).use { stream ->
+                    val buffer: ByteBuffer = stream.channel.map(
+                        FileChannel.MapMode.READ_ONLY,
+                        fd.startOffset,
+                        fd.length,
+                    )
+                    Interpreter(buffer)
+                }
+            } catch (e: IOException) {
+                return null
+            } catch (e: RuntimeException) {
+                return null
+            } finally {
+                try {
+                    descriptor?.close()
+                } catch (e: IOException) {
+                    // Closing an already-consumed optional asset is not fatal.
+                }
+            }
+        }
+
+        private fun closeAll(interpreters: List<Interpreter>) {
+            interpreters.forEach { interpreter ->
+                try {
+                    interpreter.close()
+                } catch (e: RuntimeException) {
+                    // Best-effort cleanup of a partially loaded optional model set.
+                }
+            }
+        }
     }
 }

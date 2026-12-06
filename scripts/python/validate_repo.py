@@ -2,8 +2,11 @@
 
 Checks, without network access or a Gradle/Android toolchain:
 
-* all 11 Gradle modules and their build files exist;
+* at least 12 Gradle modules with build files exist, including every expected
+  module directory;
 * required root Gradle configuration files exist;
+* expected wrapper/tooling files exist (no-download shims, wrapper metadata,
+  SDK template and local tool scripts);
 * relative links in README.md, docs/*.md and scripts/README.md resolve;
 * prose does not contain invented numeric result claims (TBD/targets/planned
   values, assumptions, literature citations and code samples are allowed).
@@ -33,6 +36,7 @@ MODULES: tuple[str, ...] = (
     "cloud",
     "testing",
     "scripts",
+    "localruntime",
     "app",
 )
 
@@ -40,6 +44,20 @@ ROOT_GRADLE_FILES: tuple[str, ...] = (
     "settings.gradle.kts",
     "build.gradle.kts",
     "gradle.properties",
+)
+
+MIN_MODULE_COUNT = 12
+
+# Wrapper shims are no-download delegates, not a wrapper JAR or a Gradle
+# distribution. These paths are files the operator/tooling work is expected to
+# leave in the checkout; missing paths are reported so the check can be rerun.
+INTEGRATION_FILES: tuple[str, ...] = (
+    "gradlew",
+    "gradlew.bat",
+    "gradle/wrapper/gradle-wrapper.properties",
+    "local.properties.example",
+    "tools/check_v2_build.sh",
+    "tools/detect-android-sdk.sh",
 )
 
 FENCE_RE = re.compile(r"(?ms)^[ \t]*```.*?^[ \t]*```[ \t]*$")
@@ -105,6 +123,14 @@ def _repo_root(script: Path) -> Path:
     return script.resolve().parents[2]
 
 
+def gradle_module_dirs(root: Path) -> list[Path]:
+    """Directories with their own Gradle build file (extra modules are allowed)."""
+    return sorted(
+        path for path in root.iterdir()
+        if path.is_dir() and (path / "build.gradle.kts").is_file()
+    )
+
+
 def check_structure(root: Path) -> list[Issue]:
     issues: list[Issue] = []
     for name in ROOT_GRADLE_FILES:
@@ -116,6 +142,19 @@ def check_structure(root: Path) -> list[Issue]:
             issues.append(Issue("missing-module", f"missing module directory: {module}/"))
         elif not (module_dir / "build.gradle.kts").is_file():
             issues.append(Issue("missing-module-file", f"missing {module}/build.gradle.kts"))
+    module_count = len(gradle_module_dirs(root))
+    if module_count < MIN_MODULE_COUNT:
+        issues.append(
+            Issue(
+                "module-count",
+                f"only {module_count} Gradle module dir(s) found; expected at least {MIN_MODULE_COUNT}",
+            )
+        )
+    for name in INTEGRATION_FILES:
+        if not (root / name).is_file():
+            issues.append(
+                Issue("missing-integration-file", f"missing expected wrapper/tool file: {name}")
+            )
     return issues
 
 
@@ -203,6 +242,7 @@ def main() -> int:
     files = markdown_files(root)
     link_count, link_issues = check_links(root, files)
     claim_count, claim_issues = check_metric_claims(root, files)
+    module_count = len(gradle_module_dirs(root))
     issues.extend(link_issues)
     issues.extend(claim_issues)
 
@@ -210,15 +250,18 @@ def main() -> int:
         for issue in issues:
             print(f"FAIL [{issue.kind}] {issue.message}")
         print(
-            f"FAIL: {len(issues)} problem(s); {len(MODULES)} modules checked, "
-            f"{link_count} links checked, {claim_count} metric snippets checked."
+            f"FAIL: {len(issues)} problem(s); {len(MODULES)} expected modules "
+            f"({module_count} with build files), {len(INTEGRATION_FILES)} wrapper/tool "
+            f"files, {link_count} links checked, {claim_count} metric snippets checked."
         )
+        print("Rerun after the missing files are integrated; no build was attempted.")
         return 1
 
     print(
-        f"PASS: {len(MODULES)} module dirs, {len(ROOT_GRADLE_FILES)} root Gradle files, "
-        f"{link_count} relative links and {claim_count} metric snippets checked; "
-        "no invented numeric result claims."
+        f"PASS: {module_count} module dirs (minimum {MIN_MODULE_COUNT}), "
+        f"{len(ROOT_GRADLE_FILES)} root Gradle files, {len(INTEGRATION_FILES)} "
+        f"wrapper/tool files, {link_count} relative links and {claim_count} metric "
+        "snippets checked; no invented numeric result claims."
     )
     print("No build, download, benchmark or device measurement was performed.")
     return 0

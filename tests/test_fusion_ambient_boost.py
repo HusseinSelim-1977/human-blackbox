@@ -2,7 +2,7 @@
 
 import pytest
 
-from modules.fusion import FusionStrategy
+from modules.fusion import FusionSession, FusionStrategy
 from modules.modality_types import (
     AUDIO,
     EMERGENCY,
@@ -99,6 +99,23 @@ def test_boost_only_applies_to_selected_modalities():
         config,
     )
     assert set(result.raw_features["ambient_boosts"]) == {MOTION}
+
+
+def test_budget_overrun_skips_ambient_boost_without_losing_fusion():
+    fusion_cfg = dict(BASE_CONFIG["fusion"])
+    fusion_cfg.update({
+        "ambient_mean": {"AUDIO": {"energy": {"mean": 0.0, "std": 2.0}}},
+        "ambient_std": {"AUDIO": {"energy": {"mean": 0.0, "std": 2.0}}},
+        "budget": {"stage1_budget_ms": 1.0},
+        "stage2": {"tau_pre_min": 0.0, "lux_min": 0.0, "proximity_required": False},
+    })
+    config = {"fusion": fusion_cfg}
+    session = FusionSession(config)
+    scores = [make_score(0.40, AUDIO, {"energy": 4.0}), make_score(0.40, MOTION)]
+    step = session.decide(scores, 0.0, stage1_latency_ms=25.0)
+    assert "ambient_boosts" not in step["fusion"].raw_features
+    assert step["fusion"].score == pytest.approx(0.40)
+    assert step["budget"]["degraded"] is True
 
 
 def test_empty_input_remains_indeterminate_with_stats():

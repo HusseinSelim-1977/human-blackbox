@@ -15,16 +15,27 @@ HMAC-SHA256. Production uses the platform's AES-256-GCM (config key
 
 Ambient baseline tracking: maintains rolling mean/std for each modality's
 raw features to enable normalized scoring against typical activity levels.
+
+Forensic event locking: ``frozen_snapshot()`` holds the writer lock while it
+copies the current window into mutable plaintext buffers. Original uint8 / raw
+sensor arrays are copied into those buffers before any zeroization; the caller
+owns arrays passed to ``append`` are not modified. The snapshot buffers are
+zeroized after use and again when the lock context exits, so plaintext chunk
+buffers do not survive lock release. No plaintext snapshot bytes are written
+to disk; only encrypted artifacts are persisted.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import json
+import math
 import os
 import pickle
 import threading
-from typing import Any, Dict, List, Optional, Tuple, Union
+from contextlib import contextmanager
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 from modules.types import (
     AudioChunk,
@@ -49,6 +60,120 @@ _BUCKETS: Dict[type, str] = {
 
 _NONCE_LEN = 16
 _TAG_LEN = 32  # HMAC-SHA256 digest size
+_NS_PER_SEC = 1_000_000_000
+_U64_MAX = (1 << 64) - 1
+
+
+def _u64(value: int) -> bytes:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError("length/index must be an int")
+    if value < 0 or value > _U64_MAX:
+        raise ValueError("length/index out of uint64 range")
+    return value.to_bytes(8, "big")
+
+
+def _zeroize(buffer: bytearray) -> None:
+    """Explicitly overwrite a mutable plaintext buffer with zero bytes."""
+    buffer[:] = b"\x00" * len(buffer)
+
+
+def _copy_for_snapshot(value: Any) -> Any:
+    """Copy raw sensor arrays/values before snapshot zeroization."""
+    if hasattr(value, "tolist"):
+        value = value.tolist()
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return {"__bytes_hex__": bytes(value).hex()}
+    if isinstance(value, dict):
+        return {str(key): _copy_for_snapshot(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_copy_for_snapshot(item) for item in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    return str(value)
+
+
+def _encode_snapshot_entry(
+    timestamp: float, chunk: SensorChunk, score: ModalityScore
+) -> Tuple[str, int, bytearray]:
+    """Return ``(modality, timestamp_ns, plaintext bytearray)``."""
+    modality = _BUCKETS[type(chunk)]
+    copied_chunk = {
+        name: _copy_for_snapshot(value)
+        for name, value in vars(chunk).items()
+        if not name.startswith("_")
+    }
+    copied_score = _copy_for_snapshot(score.as_dict())
+    body = {
+        "modality": modality,
+        "timestamp_ns": int(round(float(timestamp) * _NS_PER_SEC)),
+        "chunk": copied_chunk,
+        "score": copied_score,
+    }
+    raw = json.dumps(
+        body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    ).encode("utf-8")
+    return modality, body["timestamp_ns"], bytearray(raw)
+
+
+class BufferSnapshot:
+    """Mutable, zeroizable copy of a frozen ring-buffer window."""
+
+    def __init__(self, entries: List[Tuple[str, int, bytearray]]) -> None:
+        self._entries = entries
+        self._chunk_buffers: List[bytearray] = []
+        self._chunk_sec: Optional[int] = None
+        self._zeroized = False
+
+    def plaintext_chunks(self, chunk_sec: int = 5) -> List[bytearray]:
+        """Return mutable plaintext chunk buffers grouped into time bins.
+
+        Returned buffers are references to internal state, not copies; the
+        caller encrypts them and then calls ``zeroize()``. Bins are indexed
+        from the oldest entry in the snapshot, so chunk order is explicit.
+        """
+        if self._zeroized:
+            raise ValueError("snapshot has been zeroized")
+        if isinstance(chunk_sec, bool) or not isinstance(chunk_sec, int):
+            raise TypeError("chunk_sec must be an int")
+        if chunk_sec < 1:
+            raise ValueError("chunk_sec must be positive")
+        if self._chunk_buffers:
+            if self._chunk_sec != chunk_sec:
+                raise ValueError("snapshot chunk size is already fixed")
+            return self._chunk_buffers
+
+        grouped: Dict[int, bytearray] = {}
+        if self._entries:
+            base_ns = min(ts for _, ts, _ in self._entries)
+            bin_ns = chunk_sec * _NS_PER_SEC
+            for index, (modality, ts_ns, payload) in enumerate(self._entries):
+                bin_index = (ts_ns - base_ns) // bin_ns
+                modality_bytes = modality.encode("ascii")
+                frame = bytearray()
+                frame += _u64(index)
+                frame += _u64(len(modality_bytes))
+                frame += modality_bytes
+                frame += _u64(ts_ns)
+                frame += _u64(len(payload))
+                frame += payload
+                grouped.setdefault(bin_index, bytearray()).extend(frame)
+        if not grouped:
+            grouped[0] = bytearray()
+        self._chunk_buffers = [grouped[key] for key in sorted(grouped)]
+        self._chunk_sec = chunk_sec
+        return self._chunk_buffers
+
+    def zeroize(self) -> None:
+        """Zero all plaintext buffers; idempotent."""
+        for buffer in self._chunk_buffers:
+            _zeroize(buffer)
+        for _, _, payload in self._entries:
+            _zeroize(payload)
+        self._chunk_buffers = []
+        self._entries = []
+        self._zeroized = True
 
 
 class RollingBuffer:

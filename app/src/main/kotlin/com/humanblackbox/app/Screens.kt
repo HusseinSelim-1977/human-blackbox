@@ -29,6 +29,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.humanblackbox.core.Decision
 import com.humanblackbox.core.Modality
+import com.humanblackbox.core.RuntimeBackend
+import com.humanblackbox.core.RuntimeModelState
+import com.humanblackbox.core.RuntimeSnapshot
 import java.time.Instant
 
 @Composable
@@ -268,34 +271,47 @@ fun HistorySection(events: List<LocalSosEvent>, onClear: () -> Unit) {
 }
 
 @Composable
-fun StatusSection(modelAssets: List<String>) {
-    val modalities = listOf(Modality.AUDIO, Modality.MOTION, Modality.VISION, Modality.FUSION)
+fun StatusSection(snapshot: RuntimeSnapshot, modelAssets: List<String>) {
+    val loaded = snapshot.modelStatuses.count { it.state == RuntimeModelState.LOCAL_MODEL_LOADED }
+    val modelBacked = snapshot.backend == RuntimeBackend.LOCAL_MODEL_ASSETS
     SectionBody {
         Text("Model status", style = MaterialTheme.typography.headlineMedium)
         Text(
-            "Interpreter binding: UNAVAILABLE (no interpreter bound)",
+            "Interpreter binding: ${snapshot.backend.name} ($loaded/${snapshot.modelStatuses.size} loaded)",
             style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.error,
+            color = if (modelBacked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+        )
+        Text(
+            if (modelBacked) {
+                "Interpreter binding only: no tensor input is supplied, so no inference is run."
+            } else {
+                "Heuristic fallback: no trained model asset was bound; local rules are active."
+            },
+            style = MaterialTheme.typography.bodySmall,
         )
         Text(
             "Bundled .tflite assets: ${if (modelAssets.isEmpty()) "none found" else modelAssets.joinToString()}",
             style = MaterialTheme.typography.bodyMedium,
         )
-        modalities.forEach { modality ->
+        snapshot.modelStatuses.forEach { status ->
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("${modality.name}: UNAVAILABLE", style = MaterialTheme.typography.titleMedium)
-                    Text("Version: UNAVAILABLE")
-                    Text("Last inference: UNAVAILABLE")
+                    Text("${status.modality.name}: ${status.state.name}", style = MaterialTheme.typography.titleMedium)
+                    Text("Version: ${status.version ?: "UNAVAILABLE"}")
+                    Text("Load detail: ${status.detail}", style = MaterialTheme.typography.bodySmall)
+                    Text("Last inference: NOT RUN — adapter levels are not tensor inputs", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
         Text(
+            "Loaded interpreters are reported from bundled assets only. No accuracy, probability or " +
+                "inference-latency metric is claimed for them.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
             "Manual SOS does not consult any of these models and works with none of them loaded.",
             style = MaterialTheme.typography.bodySmall,
         )
-        // TODO(models): bind a trained FusionEngine interpreter and publish measured
-        //   ModelStatus values only when a real .tflite artifact ships.
     }
 }
 

@@ -1,10 +1,16 @@
 # Deployment Guide — Human BlackBox v2
 
 **Status: configuration template. Nothing here has been deployed, built or
-verified.** This checkout contains no Gradle wrapper, no Android SDK path, no
+verified.** This checkout contains no-download Gradle wrapper shims and local
+tool scripts, but no wrapper JAR/Gradle distribution, no Android SDK path, no
 `google-services.json`, no Firebase project, no trained models, no Dockerfiles,
-no Kubernetes manifests and no credentials. Do not treat any placeholder below
-as a working configuration or as evidence of a running system.
+no Kubernetes manifests and no credentials. The Java on `PATH` is 27.0.1.1,
+outside the JDK 17–21 range supported by the pinned AGP 8.5.2 / Gradle 8.7 /
+Kotlin 2.0.20 toolchain, so nothing can be built here yet. Firebase
+configuration, **any Firebase database (Firestore or Realtime Database)
+setup**, dataset provisioning, target hardware and device benchmarks are out of
+scope here: no database instructions are supplied. Do not treat any placeholder
+below as a working configuration or as evidence of a running system.
 
 > **Assistive tool only — not authoritative emergency detection.** No automatic
 > emergency calls are implemented. Any future calling/PSAP integration requires
@@ -14,21 +20,22 @@ as a working configuration or as evidence of a running system.
 
 | Input | Where it belongs | Current state |
 |---|---|---|
-| Android SDK location (`ANDROID_HOME`/`local.properties`) | build environment | absent |
-| Gradle wrapper (or matching Gradle executable) | repository root / environment | absent |
-| `app/google-services.json` from the operator's Firebase project | `:app` (plugin applies only when file exists) | absent |
-| Firebase project ID, API key, app ID, messaging sender ID | same JSON / environment secret store | absent |
-| FCM server credentials for the operator's cloud component | cloud-only secret store | absent |
-| Firestore rules, collection/schema (`alerts`) and retention policy | Firebase console / IaC | absent |
-| Firebase Auth provider config and authorized client IDs | Firebase console | absent; `:cloud` has no Auth dependency yet |
-| Firebase Storage bucket rules for `evidence/<eventId>.enc` | Firebase console | absent |
+| Android SDK location (`ANDROID_HOME`, `ANDROID_SDK_ROOT`, machine-local `sdk.dir` in `local.properties`), platform 34 and `adb` | build environment | absent |
+| JDK 17 (or 21) as build JVM via `JAVA_HOME` | build environment | blocked: Java 27 on `PATH` is unsupported |
+| Installed Gradle 8.7 (`GRADLE_BIN`; `GRADLE_HOME` on Windows) and optional locally generated wrapper JAR | environment / repository root | shims and metadata present; toolchain and JAR absent |
+| Firebase project credentials (`app/google-services.json`, project ID, keys, FCM/Auth/Storage configuration) | operator-owned cloud environment | absent; out of scope, no setup instructions here |
+| Firebase database (Firestore / Realtime Database) schema, rules and retention | operator-owned cloud environment | explicitly out of scope; no database instructions here |
 | Dataset manifests with `license`, `provenance`, `train`/`val`/`test` splits | operator-supplied paths | absent |
 | Trained/quantized TFLite artifacts and class map | model bundle path in app assets | absent |
 | Target device(s), OS version and measurement hardware | evaluation environment | absent |
 | Consent/privacy notice text and legal review | app UI and release process | unresolved |
 
 Secrets must be injected by the operator's secret manager at build/runtime. Never
-commit API keys, service-account JSON, keystore files or signed APKs.
+commit API keys, service-account JSON, keystore files or signed APKs. Exact
+SDK/Gradle/JAR, model-asset and target-hardware provisioning plus the real build
+and device-benchmark commands are in
+[`OPERATOR_PROVISIONING.md`](./OPERATOR_PROVISIONING.md); none of those inputs is
+present here and no Firebase dataset instructions are included.
 
 ## 2. Android app configuration (placeholders only)
 
@@ -42,12 +49,9 @@ Illustrative placeholders, not values from this repository:
 
 ```text
 ANDROID_HOME=<operator-supplied SDK path>
-FIREBASE_PROJECT_ID=<operator-supplied project id>
-FCM_TOPIC=alerts
-FIRESTORE_COLLECTION=alerts
-STORAGE_EVIDENCE_PREFIX=evidence/
 ```
 
+No Firebase project, credential or database values are supplied here.
 `FirestoreAlertGateway` currently sends only event type, confidence, timestamp,
 coarse location string, device status and recommended action to `alerts`; it
 subscribes to the `alerts` FCM topic. There is no call path from the app stub to
@@ -55,23 +59,26 @@ this gateway yet. `ConsentedEvidenceUploader` refuses to upload unless its
 `hasConsent` predicate is true; the app must source that predicate from
 `PrivacySettings.evidenceUploadConsent()` (default `false`).
 
-## 3. Firebase configuration checklist (no secrets shown)
+## 3. Firebase / database boundary (out of scope — no setup instructions)
 
-1. Create an operator-owned Firebase project; register the Android application
-   ID above and download `google-services.json` into `app/`.
-2. Enable FCM with a server-side sender; define the `alerts` topic and the
-   client subscription/authorization rules.
-3. Create Firestore with an `alerts` collection. Rules must restrict writes to
-   authenticated, authorized devices and minimize retained metadata; exact rules
-   are operator/legal decisions and are not supplied here.
-4. Enable Firebase Auth with operator-chosen providers and authorized clients.
-   **No Auth dependency or sign-in flow exists in `:cloud` yet**, so this is a
-   prerequisite for step 3, not a supported feature.
-5. Create Firebase Storage with a separate `evidence/` path; require explicit
-   per-upload consent and define retention/deletion. Encrypted evidence is the
-   only payload that may be uploaded, and only after consent.
-6. Verify that no raw audio/video/IMU is present in alert payloads before any
-   release.
+Firebase configuration is not part of this checkout and is not described here.
+In particular, **no Firebase database (Firestore or Realtime Database) setup,
+collection/schema, rules or retention policy is provided**; no console or CLI
+steps should be inferred from the skeleton. The `:cloud` code contains a
+`FirestoreAlertGateway` stub and a consent-gated evidence uploader, but no call
+path from the app stub and no verified configuration.
+
+If an operator separately enables a cloud path in their own environment, these
+are design constraints to preserve, not results or setup instructions:
+
+- Default alert payloads are minimal metadata only (event type, confidence,
+  timestamp, coarse location, device status, recommended action); no raw
+  audio, video or IMU samples are sent.
+- Evidence upload is refused unless the caller's `hasConsent` predicate is
+  true; the app must source it from `PrivacySettings.evidenceUploadConsent()`
+  (default `false`). No raw media upload is claimed anywhere in this checkout.
+- Any emergency-call or PSAP integration would require explicit configuration,
+  user confirmation and legal review; none is implemented or authorized.
 
 ## 4. Cloud-only components (planned, not present)
 
@@ -106,10 +113,12 @@ Firebase itself is a managed service and is not deployed as a container.
 
 ## 6. Release gates (all currently blocked)
 
-1. Gradle/SDK available and all 11 modules compile and pass unit tests.
+1. JDK 17 or 21 verified (not Java 27), installed Gradle/SDK available and all
+   12 modules compile and pass unit tests.
 2. Model artifacts, class map and manifest licenses supplied and verified.
 3. Fusion tensor contract reconciled (see [`MODEL_CARDS.md`](./MODEL_CARDS.md)).
-4. Firebase config/Auth/Firestore rules supplied; cloud-only components authored.
+4. Any operator-side cloud capability is configured outside this checkout;
+   Firebase database setup is out of scope and no such instructions are given.
 5. Consent UI, manual SOS wiring and local alert path implemented and tested.
 6. On-device evaluation completed per [`EVALUATION_PLAN.md`](./EVALUATION_PLAN.md).
 7. Legal/privacy review of alert wording and any emergency-call integration.

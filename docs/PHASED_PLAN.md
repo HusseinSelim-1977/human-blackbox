@@ -1,8 +1,10 @@
 # Phased Plan — Skeleton to Field Testing
 
-**Status: plan only.** All 11 Gradle modules have build files/source skeletons,
-but v2 has not been compiled, run or benchmarked. The baseline Python pipeline
-remains the only runnable implementation. No phase below is marked complete.
+**Status: plan only.** All 12 Gradle modules have build files/source skeletons,
+but v2 has not been compiled, run or benchmarked. Java 27 on `PATH` here is
+outside the JDK 17–21 range supported by AGP 8.5.2 / Gradle 8.7 / Kotlin 2.0.20
+and blocks the build. The baseline Python pipeline remains the only runnable
+implementation. No phase below is marked complete.
 
 > **Assistive tool only — not authoritative emergency detection.** No automatic
 > emergency calls are implemented or authorized without explicit configuration
@@ -11,22 +13,31 @@ remains the only runnable implementation. No phase below is marked complete.
 Cross-phase rules: no downloads, no invented results, no claim of measurement
 without a recorded command/environment; every unmet input is a hard blocker;
 safety gates (visible indicator, revocable consent, cancellable countdown,
-on-device raw media) are checked at every phase gate.
+on-device raw media) are checked at every phase gate. Firebase configuration and
+any Firebase database (Firestore/Realtime Database) setup are out of scope, with
+no instructions here. See
+[`OPERATOR_PROVISIONING.md`](./OPERATOR_PROVISIONING.md) for the exact
+SDK/Gradle/JDK/asset inputs and the real build and device-benchmark commands.
 
 ## Phase 1 — Buildable skeleton and contract reconciliation
 
 **Goal:** make the existing v2 skeleton compile and pass unit tests with a real
 toolchain.
-- Supply Android SDK, Gradle wrapper/executable, JDK 17 and verify plugin IDs in
-  `settings.gradle.kts` against the installed toolchain.
+- Supply Android SDK platform 34, an installed Gradle 8.7 distribution (or an
+  operator-generated wrapper JAR) and JDK 17 or 21; Java 27 is unsupported and
+  fails `tools/check_v2_build.sh`. Set `JAVA_HOME`, `ANDROID_HOME`,
+  `ANDROID_SDK_ROOT`, `GRADLE_BIN` and machine-local `local.properties`, then
+  verify plugin IDs in `settings.gradle.kts` (AGP 8.5.2, Kotlin 2.0.20) against
+  the installed toolchain. The committed `gradlew` shims only delegate to that
+  installed toolchain and never download it.
 - Reconcile `FusionEngine` tensor contract: declared `[1, 8, 27]` versus 33
   values written per tick in source; agree the feature layout with `:core` and
   fix in the owning source module (documentation pass made no code changes).
-- Confirm 11-module dependency graph (`./gradlew printModules`, assemble, unit
+- Confirm 12-module dependency graph (`sh gradlew printModules`, assemble, unit
   tests, lint) and restore the Python suite as a separate runnable path.
 - **Gate:** all modules compile; unit tests and lint pass; fusion shape
-  mismatch resolved with a test. **Blockers:** SDK/wrapper absent; plugin
-  validity unverified; fusion contract inconsistency.
+  mismatch resolved with a test. **Blockers:** SDK/Gradle toolchain absent;
+  plugin validity unverified; fusion contract inconsistency.
 
 ## Phase 2 — Model artifacts, datasets and licenses
 
@@ -72,14 +83,16 @@ toolchain.
 
 ## Phase 5 — Alerts, cloud boundary and privacy verification
 
-**Goal:** connect minimal metadata alerts and consent-gated evidence upload.
-- Wire `FirestoreAlertGateway` and FCM; keep payload limited to event type,
-  confidence, timestamp, coarse location, device status and recommended action.
-- Wire `ConsentedEvidenceUploader` to `PrivacySettings`; require consent
-  predicate at call time; never upload raw media by default.
-- Add Firebase Auth dependency and sign-in/authorization flow if the operator
-  requires authenticated alerts; author cloud-only Docker/Kubernetes templates
-  and secret references per [`DEPLOYMENT_GUIDE.md`](./DEPLOYMENT_GUIDE.md).
+**Goal:** verify the local alert path and the privacy boundary before any
+operator-owned cloud work. Firebase configuration and any Firebase database
+setup are out of scope; no database instructions are given.
+- Keep any alert payload limited to event type, confidence, timestamp, coarse
+  location, device status and recommended action; no raw media in alerts.
+- If a separate, consent-gated upload capability is wired by an operator, it
+  must consult `PrivacySettings` at call time; never upload raw media by default.
+  No raw data upload is claimed in this checkout.
+- Cloud-only Docker/Kubernetes templates and secret references remain operator
+  work per [`DEPLOYMENT_GUIDE.md`](./DEPLOYMENT_GUIDE.md).
 - **Gate:** offline behavior unchanged; alert payload contains no raw media;
   consent denial blocks upload; rules reviewed. **Blockers:** no Firebase
   config, no Auth dependency, no cloud components or secrets.

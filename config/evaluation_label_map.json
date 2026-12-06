@@ -1,0 +1,45 @@
+{
+  "version": "2026-12-01.1",
+  "primary_classes": [
+    "Fall",
+    "Vehicular Crash",
+    "Physical Assault",
+    "Normal Daily Activity"
+  ],
+  "source_to_primary": {
+    "FALL": "Fall",
+    "PHYSICAL_ASSAULT": "Physical Assault",
+    "NORMAL": "Normal Daily Activity",
+    "VEHICULAR_CRASH": "Vehicular Crash",
+    "SUDDEN_IMPACT": {
+      "primary": null,
+      "status": "requires_operator_adjudication",
+      "rationale": "An impact may be a fall, a vehicular crash or an assault; no defensible single primary cell."
+    },
+    "MEDICAL_DISTRESS": {
+      "primary": null,
+      "status": "requires_operator_adjudication",
+      "rationale": "Medical distress is not one of the four mandated primary event classes."
+    },
+    "VERBAL_DISTRESS": {
+      "primary": null,
+      "status": "requires_operator_adjudication",
+      "rationale": "Verbal distress is not equivalent to physical assault or to any other primary cell."
+    },
+    "FIRE_OR_SMOKE": {
+      "primary": null,
+      "status": "requires_operator_adjudication",
+      "rationale": "Fire/smoke detection is outside the four mandated primary classes."
+    },
+    "UNKNOWN": {
+      "primary": null,
+      "status": "abstention",
+      "rationale": "UNKNOWN is an abstention state, not a ground-truth or primary class."
+    }
+  },
+  "abstention_states": [
+    "UNKNOWN"
+  ],
+  "unmapped_policy": "reject",
+  "mapping_rationale": "The four primary classes are the mandated a priori presentation projection of the paper. The seven-class learned space (FALL, SUDDEN_IMPACT, MEDICAL_DISTRESS, VERBAL_DISTRESS, PHYSICAL_ASSAULT, FIRE_OR_SMOKE, NORMAL, with UNKNOWN as an extra logit) remains the supplementary source space. Only direct, defensible equivalences are folded: FALL, PHYSICAL_ASSAULT and NORMAL. VEHICULAR_CRASH is accepted only as an explicit operator-supplied dataset annotation; the learned classes with no defensible primary equivalent require per-record operator adjudication and are rejected otherwise. UNKNOWN is counted separately as abstention and never as a ground-truth class. This frozen many-to-one mapping and its reconciliation counts are published in freeze_report.json; no silent folding or inferred metrics are permitted."
+}

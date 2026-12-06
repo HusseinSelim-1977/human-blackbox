@@ -1,11 +1,15 @@
 """Weighted, confidence-gated fusion of per-modality detector scores.
 
-Implements the ``FusionStrategy`` contract from ``docs/CONTRACTS.md``.
+Implements the ``FusionStrategy`` contract from ``docs/CONTRACTS.md`` plus the
+context-aware fusion, temporal persistence, Stage-2 gate logging, budget
+monitoring and thermal guard required by the safety review. Every policy value
+is supplied by configuration; no measured hardware value is asserted here.
 """
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Tuple
+from math import isfinite
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from modules.modality_types import (
     AUDIO,
@@ -14,6 +18,7 @@ from modules.modality_types import (
     INDETERMINATE,
     MOTION,
     NORMAL,
+    VISION,
     ModalityScore,
 )
 
@@ -25,6 +30,8 @@ DEFAULT_TEMPORAL_WINDOW = 0.30  # seconds to consider for temporal coherence
 DEFAULT_TEMPORAL_PRECEDENCE = 0.15  # motion must precede audio by this much
 DEFAULT_Z_SCORE_BOOST = 0.25  # max relative boost per 1 sigma of ambient deviation
 DEFAULT_Z_SCORE_CAP = 3.0  # cap on the averaged |z| used for the boost
+MIN_FUSION_MODALITIES = 2
+FORMULA = "S_fused = (w_a*p_a + w_m*p_m + w_v_tilde*p_v)/(w_a+w_m+w_v_tilde)"
 
 
 def _fusion_section(config: object) -> dict:
@@ -35,20 +42,28 @@ def _fusion_section(config: object) -> dict:
     return section if isinstance(section, dict) else config
 
 
-def _clamp01(value: object, default: float = 0.0) -> float:
-    """Coerce to float and clamp into [0.0, 1.0]."""
+def _named_section(config: object, name: str) -> dict:
+    """Read a named sub-config from either config shape."""
+    section = _fusion_section(config).get(name)
+    return section if isinstance(section, dict) else {}
+
+
+def _finite(value: object, default: Optional[float] = None) -> Optional[float]:
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
+    return number if isfinite(number) else default
+
+
+def _clamp01(value: object, default: float = 0.0) -> float:
+    """Coerce to float and clamp into [0.0, 1.0]."""
+    number = _finite(value, default)
     return max(0.0, min(1.0, number))
 
 
 def _positive_float(value: object, default: float) -> float:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return default
+    number = _finite(value, default)
     return max(0.0, number)
 
 
@@ -56,10 +71,7 @@ def _stat(value: Any, key: str) -> float:
     """Read ``key`` from a stat dict, or treat the value as the number itself."""
     if isinstance(value, dict):
         value = value.get(key, 0.0)
-    try:
-        return float(value)
-    except (TypeError, ValueError):
-        return 0.0
+    return _finite(value, 0.0) or 0.0
 
 
 def _compute_agreement(effective_scores: List[float]) -> float:
@@ -125,8 +137,6 @@ def _apply_ambient_boost(
 
     for modality, (item, effective) in selected.items():
         mod_features = features.get(modality, [])
-        # Ambient normalization: boost scores that stand out from the rolling
-        # baseline. Inactive unless runtime mean/std stats are configured.
         mod_mean = _lookup_modality(mean_table, modality)
         mod_std = _lookup_modality(std_table, modality)
         z_values: List[float] = []
@@ -136,9 +146,8 @@ def _apply_ambient_boost(
             raw = item.raw_features.get(feat)
             if raw is None:
                 continue
-            try:
-                raw_val = float(raw)
-            except (TypeError, ValueError):
+            raw_val = _finite(raw)
+            if raw_val is None:
                 continue
             std = _stat(mod_std[feat], "std")
             if std <= 0:
@@ -153,8 +162,371 @@ def _apply_ambient_boost(
     return boosts
 
 
+def _as_bool(value: object) -> bool:
+    if isinstance(value, bool):
+        return value
+    number = _finite(value)
+    if number is not None:
+        return number != 0.0
+    if isinstance(value, str):
+        return value.strip().upper() in {
+            "1", "TRUE", "YES", "OCCLUDED", "OCCLUSION",
+            "LOW_LIGHT", "THERMAL_EXCURSION", "NEAR", "INDOOR",
+        }
+    return False
+
+
+def _context_sources(
+    context: object,
+    item: Optional[ModalityScore],
+    config: object,
+) -> List[dict]:
+    cfg = _fusion_section(config)
+    configured = _named_section(config, "context")
+    tags = item.context_tags if isinstance(item, ModalityScore) else {}
+    raw = item.raw_features if isinstance(item, ModalityScore) else {}
+    nested = raw.get("context_tags") if isinstance(raw, dict) else {}
+    return [
+        context if isinstance(context, dict) else {},
+        tags if isinstance(tags, dict) else {},
+        nested if isinstance(nested, dict) else {},
+        raw if isinstance(raw, dict) else {},
+        configured,
+        cfg,
+    ]
+
+
+def _context_lookup(
+    context: object,
+    item: Optional[ModalityScore],
+    config: object,
+    keys: Tuple[str, ...],
+) -> Any:
+    for source in _context_sources(context, item, config):
+        for key in keys:
+            if key in source:
+                return source[key]
+    return None
+
+
+def resolve_context(
+    context: object,
+    item: Optional[ModalityScore],
+    config: object,
+) -> dict:
+    """Return privacy-safe context flags; never raw frames/audio/IMU samples."""
+    cfg_ctx = _named_section(config, "context")
+    lux_raw = _context_lookup(context, item, config, ("lux", "ambient_light_lux", "light_lux"))
+    lux = _finite(lux_raw)
+    occluded = _as_bool(_context_lookup(context, item, config, ("occluded", "occlusion")))
+    temp_raw = _context_lookup(context, item, config, ("temperature", "temperature_c"))
+    temperature = _finite(temp_raw)
+    thermal_flag = _as_bool(
+        _context_lookup(context, item, config, ("thermal_excursion", "thermal_context"))
+    )
+    proximity = _context_lookup(context, item, config, ("proximity", "proximity_state"))
+    tau_pre = _finite(_context_lookup(context, item, config, ("tau_pre", "temporal_precedence")))
+    return {
+        "lux": lux,
+        "occluded": occluded,
+        "proximity": proximity,
+        "tau_pre": tau_pre,
+        "temperature": temperature,
+        "thermal_excursion": thermal_flag,
+        # Configured context thresholds are replay metadata, not measurements.
+        "lux_min": _positive_float(cfg_ctx.get("lux_min"), 5.0),
+    }
+
+
+def _validation_reason(item: object, weights: dict) -> Optional[str]:
+    """Reject malformed or INDETERMINATE modality scores before fusion."""
+    if not isinstance(item, ModalityScore):
+        return "not_a_modality_score"
+    modality = str(item.modality_type).upper()
+    if modality not in weights:
+        return None  # unknown modalities are simply outside the fusion contract
+    decision = str(item.decision).upper()
+    if decision == INDETERMINATE:
+        return "indeterminate_decision"
+    if decision not in {EMERGENCY, NORMAL}:
+        return "invalid_decision"
+    score = _finite(item.score)
+    confidence = _finite(item.confidence)
+    timestamp = _finite(item.timestamp)
+    if score is None or not 0.0 <= score <= 1.0:
+        return "invalid_score"
+    if confidence is None or not 0.0 <= confidence <= 1.0:
+        return "invalid_confidence"
+    if timestamp is None:
+        return "invalid_timestamp"
+    normalized = _finite(getattr(item, "normalized_score", 1.0), 1.0)
+    if normalized is None or normalized <= 0.0:
+        return "invalid_normalized_score"
+    raw = item.raw_features if isinstance(item.raw_features, dict) else {}
+    if _as_bool(raw.get("malformed")):
+        return "malformed_raw_features"
+    if str(raw.get("quality", "")).upper() in {"INVALID", "INDETERMINATE"}:
+        return "indeterminate_quality"
+    return None
+
+
+class ThermalGuard:
+    """Thermal context guard: temperature alone is never evidence of emergencies.
+
+    A configured excursion, or a caller-supplied thermal context flag, makes
+    motion-only evidence ineligible. The configured motion factor may suppress
+    it completely (0) or down-weight it; the reason is returned for audit.
+    """
+
+    def __init__(self, config: object = None):
+        self.config = config if isinstance(config, dict) else {}
+        cfg = _named_section(config, "thermal")
+        global_thresholds = self.config.get("emergency_thresholds")
+        global_thresholds = global_thresholds if isinstance(global_thresholds, dict) else {}
+        self.temperature_high = _finite(
+            cfg.get("temperature_high", global_thresholds.get("temperature_high"))
+        )
+        self.temperature_low = _finite(
+            cfg.get("temperature_low", global_thresholds.get("temperature_low"))
+        )
+        self.motion_factor = _clamp01(cfg.get("motion_weight_factor", 0.0))
+
+    def evaluate(self, modalities: Set[str], context: dict) -> dict:
+        temperature = context.get("temperature")
+        excursion = bool(context.get("thermal_excursion"))
+        reason = "thermal_context_flag" if excursion else ""
+        if not excursion and temperature is not None:
+            if self.temperature_high is not None and temperature >= self.temperature_high:
+                excursion = True
+                reason = "temperature_above_configured_high"
+            elif self.temperature_low is not None and temperature <= self.temperature_low:
+                excursion = True
+                reason = "temperature_below_configured_low"
+        motion_only = modalities == {MOTION}
+        factor = self.motion_factor if excursion and motion_only else 1.0
+        if factor < 1.0:
+            reason = f"{reason or 'thermal_excursion'}:motion_only_down_weighted"
+        return {
+            "thermal_excursion": excursion,
+            "motion_only": motion_only,
+            "motion_weight_factor": factor,
+            "suppression_reason": reason,
+        }
+
+
+class Stage2Gate:
+    """Replayable Stage-2 conjunction gate (tau_pre AND lux AND proximity)."""
+
+    def __init__(self, config: object = None):
+        cfg = _named_section(config, "stage2")
+        ctx = _named_section(config, "context")
+        fusion = _fusion_section(config)
+        self.tau_pre_min = _positive_float(
+            cfg.get("tau_pre_min", fusion.get("temporal_precedence", 0.0)), 0.0
+        )
+        self.lux_min = _positive_float(cfg.get("lux_min", ctx.get("lux_min", 5.0)), 5.0)
+        self.proximity_required = bool(cfg.get("proximity_required", True))
+        self.proximity_max_distance = _positive_float(
+            cfg.get("proximity_max_distance", 2.0), 2.0
+        )
+        self.trace: List[dict] = []
+
+    @staticmethod
+    def _proximity_ok(proximity: object, config: "Stage2Gate") -> bool:
+        if not config.proximity_required:
+            return True
+        if isinstance(proximity, bool):
+            return proximity
+        if isinstance(proximity, (int, float)):
+            value = _finite(proximity)
+            return value is not None and 0.0 <= value <= config.proximity_max_distance
+        if isinstance(proximity, str):
+            return proximity.strip().upper() in {"NEAR", "INDOOR", "PRESENT", "TRUE"}
+        return False
+
+    def evaluate(
+        self,
+        tau_pre: object = None,
+        lux: object = None,
+        proximity: object = None,
+    ) -> dict:
+        tau = _finite(tau_pre)
+        light = _finite(lux)
+        tau_ok = (tau >= self.tau_pre_min) if tau is not None else self.tau_pre_min <= 0.0
+        lux_ok = (light >= self.lux_min) if light is not None else self.lux_min <= 0.0
+        proximity_ok = self._proximity_ok(proximity, self)
+        conjunction = tau_ok and lux_ok and proximity_ok
+        missing = []
+        if not tau_ok:
+            missing.append("tau_pre")
+        if not lux_ok:
+            missing.append("lux")
+        if not proximity_ok:
+            missing.append("proximity")
+        record = {
+            "tau_pre": tau,
+            "lux": light,
+            "proximity": proximity,
+            "tau_pre_ok": tau_ok,
+            "lux_ok": lux_ok,
+            "proximity_ok": proximity_ok,
+            "conjunction": conjunction,
+            "reason": "gate_passed" if conjunction else "gate_failed:" + ",".join(missing),
+        }
+        self.trace.append(dict(record))
+        return dict(record)
+
+    def replay(self) -> List[dict]:
+        """Return an immutable-by-copy replay of every recorded gate decision."""
+        return [dict(record) for record in self.trace]
+
+
+class TemporalGate:
+    """EMA smoothing plus real-time persistence before any alert is staged.
+
+    The streak uses caller-supplied timestamps only (never the wall clock). It
+    resets on any sample below the configured threshold and on any gap larger
+    than the configured maximum sampling gap. Alerting also requires at least
+    two modalities; the fused score alone is not sufficient.
+    """
+
+    def __init__(self, config: object = None):
+        cfg = _fusion_section(config)
+        temporal = _named_section(config, "temporal")
+        self.alert_threshold = _positive_float(cfg.get("threshold"), DEFAULT_THRESHOLD)
+        self.alpha = _finite(temporal.get("ema_alpha"), 1.0)
+        if self.alpha is None or not 0.0 < self.alpha <= 1.0:
+            raise ValueError("ema_alpha must be in (0, 1]")
+        self.confirmation_ms = _positive_float(temporal.get("confirmation_ms"), 1_500.0)
+        if self.confirmation_ms <= 0:
+            raise ValueError("confirmation_ms must be positive")
+        self.max_gap_ms = _positive_float(temporal.get("max_gap_ms"), 500.0)
+        self._ema: Optional[float] = None
+        self._streak_start: Optional[float] = None
+        self._last_timestamp: Optional[float] = None
+        self.trace: List[dict] = []
+
+    def reset(self) -> None:
+        self._ema = None
+        self._streak_start = None
+        self._last_timestamp = None
+
+    def submit(
+        self,
+        score: object,
+        timestamp: object,
+        modalities: int = 0,
+        valid: bool = True,
+    ) -> dict:
+        value = _finite(score)
+        time_ms = _finite(timestamp)
+        reason = ""
+        if not valid or value is None or not 0.0 <= value <= 1.0:
+            reason = "rejected_sample"
+        elif time_ms is None:
+            reason = "invalid_timestamp"
+        elif modalities < MIN_FUSION_MODALITIES:
+            reason = "single_modality_never_alerts"
+        if reason:
+            self.reset()
+            record = {
+                "raw_score": value,
+                "ema_score": self._ema if self._ema is not None else value,  # Use EMA when available, else raw score
+                "timestamp_ms": time_ms,
+                "modalities": modalities,
+                "streak_ms": 0.0,
+                "alert": False,
+                "gate_reason": reason,
+            }
+            self.trace.append(dict(record))
+            return dict(record)
+
+        self._ema = value if self._ema is None else self.alpha * value + (1.0 - self.alpha) * self._ema
+        high = self._ema >= self.alert_threshold
+        gap_ms = None
+        if high:
+            if self._last_timestamp is not None:
+                gap_ms = time_ms - self._last_timestamp
+            if self._streak_start is None or gap_ms is None or gap_ms > self.max_gap_ms:
+                self._streak_start = time_ms
+            streak_ms = max(0.0, time_ms - self._streak_start)
+            alert = streak_ms >= self.confirmation_ms
+            reason = "confirmed" if alert else "pending_persistence"
+        else:
+            self._streak_start = None
+            streak_ms = 0.0
+            alert = False
+            reason = "below_threshold"
+        self._last_timestamp = time_ms
+        record = {
+            "raw_score": value,
+            "ema_score": self._ema if self._ema is not None else value,  # Use EMA when available, else raw score
+            "timestamp_ms": time_ms,
+            "modalities": modalities,
+            "gap_ms": gap_ms,
+            "streak_ms": streak_ms,
+            "alert": alert,
+            "gate_reason": reason,
+            "ema_alpha": self.alpha,
+            "confirmation_ms": self.confirmation_ms,
+        }
+        self.trace.append(dict(record))
+        return dict(record)
+
+    def replay(self) -> List[dict]:
+        return [dict(record) for record in self.trace]
+
+
+class BudgetMonitor:
+    """Stage-1 latency monitor against an operator-supplied budget.
+
+    No budget value is invented or claimed as measured: when the operator has
+    not supplied one the report is explicitly unspecified. Overruns degrade
+    non-safety-critical work (ambient boosts) but never discard alert evidence.
+    """
+
+    def __init__(self, config: object = None):
+        cfg = _named_section(config, "budget")
+        self.budget_ms = _finite(cfg.get("stage1_budget_ms"))
+        self.dropped_windows = 0
+        self.degraded_windows = 0
+        self.observed_windows = 0
+        self.trace: List[dict] = []
+
+    def observe(self, latency_ms: object) -> dict:
+        latency = _finite(latency_ms)
+        if latency is None or latency < 0:
+            raise ValueError("latency_ms must be a non-negative finite measurement")
+        self.observed_windows += 1
+        if self.budget_ms is None:
+            degraded = False
+            status = "BUDGET_UNSPECIFIED"
+        else:
+            degraded = latency > self.budget_ms
+            status = "OVER_BUDGET" if degraded else "WITHIN_BUDGET"
+        if degraded:
+            self.degraded_windows += 1
+            # Degradation drops only optional work; no fused decision is lost.
+            self.dropped_windows += 1
+        record = {
+            "latency_ms": latency,
+            "budget_ms": self.budget_ms,
+            "status": status,
+            "degraded": degraded,
+            "alerts_preserved": True,
+            "dropped_windows": self.dropped_windows,
+            "degraded_windows": self.degraded_windows,
+            "observed_windows": self.observed_windows,
+        }
+        self.trace.append(dict(record))
+        return dict(record)
+
+    def replay(self) -> List[dict]:
+        return [dict(record) for record in self.trace]
+
+
 class FusionStrategy:
-    """Combine modality scores using normalised weights and a confidence gate."""
+    """Combine modality scores using normalised, context-aware weights."""
 
     def __init__(self, config: dict = None):
         """Initialise the fusion strategy with an optional config.
@@ -163,10 +535,15 @@ class FusionStrategy:
             config: a bare fusion sub-config (weights, threshold, etc.) or None
         """
         self.config = config if isinstance(config, dict) and config else {}
+        self.trace: List[dict] = []
 
-    def decide(self,
-               modality_scores: List[ModalityScore],
-               config: dict) -> ModalityScore:
+    def decide(
+        self,
+        modality_scores: List[ModalityScore],
+        config: dict,
+        context: object = None,
+        skip_ambient_boost: bool = False,
+    ) -> ModalityScore:
         """Fuse modality scores into one FUSION decision (never mutates input)."""
         source = config if isinstance(config, dict) and config else self.config
         cfg = _fusion_section(source)
@@ -192,15 +569,20 @@ class FusionStrategy:
         selected: Dict[str, Tuple[ModalityScore, float]] = {}
         event_start: Dict[str, float] = {}
         event_end: Dict[str, float] = {}
+        rejected: List[dict] = []
 
-        for item in modality_scores:
-            if not isinstance(item, ModalityScore):
+        for item in modality_scores or []:
+            if isinstance(item, ModalityScore) and str(item.modality_type).upper() not in weights:
+                continue  # unknown modalities are outside the fusion contract
+            reason = _validation_reason(item, weights)
+            if reason is not None:
+                modality = str(getattr(item, "modality_type", "UNKNOWN")).upper()
+                if modality in weights:
+                    rejected.append({"modality": modality, "reason": reason})
                 continue
             ts = float(item.timestamp)
             latest_timestamp = max(latest_timestamp, ts)
             modality = str(item.modality_type).upper()
-            if modality not in weights:
-                continue
             score = _clamp01(item.score)
             confidence = _clamp01(item.confidence)
             # ASSUMPTION: scores below min_confidence are down-weighted by
@@ -217,8 +599,8 @@ class FusionStrategy:
                     event_start[modality] = ts
                 event_end[modality] = ts
 
-        # Ambient normalization: boost scores that stand out from the rolling
-        # baseline. Inactive unless runtime mean/std stats are configured.
+        # Ambient normalization: optional, and skipped when the budget monitor
+        # reports degradation (see FusionSession).
         source_cfg = config if isinstance(config, dict) else self.config
         mean_table = cfg.get("ambient_mean") or (
             source_cfg.get("ambient_mean") if isinstance(source_cfg, dict) else None
@@ -226,16 +608,50 @@ class FusionStrategy:
         std_table = cfg.get("ambient_std") or (
             source_cfg.get("ambient_std") if isinstance(source_cfg, dict) else None
         )
-        ambient_boosts = _apply_ambient_boost(selected, cfg, mean_table, std_table)
+        ambient_boosts = ({}
+                          if skip_ambient_boost
+                          else _apply_ambient_boost(selected, cfg, mean_table, std_table))
+
+        first = next(iter(selected.values()))[0] if selected else None
+        ctx = resolve_context(context, first, source)
+        thermal_audit = ThermalGuard(source).evaluate(set(selected), ctx)
+        suppression_reasons: List[str] = []
+        if ctx["occluded"]:
+            suppression_reasons.append("occlusion")
+        if ctx["lux"] is not None and ctx["lux"] < ctx["lux_min"]:
+            suppression_reasons.append("low_light")
+        if suppression_reasons:
+            ctx["low_light"] = "low_light" in suppression_reasons
+        else:
+            ctx["low_light"] = False
+        if thermal_audit["suppression_reason"]:
+            suppression_reasons.append(thermal_audit["suppression_reason"])
+        if len(selected) == 1 and selected:
+            suppression_reasons.append("single_modality_never_alerts")
+
+        # Exact context-aware formula: vision is zeroed on occlusion/low light,
+        # motion may be down-weighted by the thermal guard, then renormalised.
+        weights_tilde = {modality: weights[modality] for modality in selected}
+        if suppression_reasons and VISION in weights_tilde:
+            if ctx["occluded"] or ctx["low_light"]:
+                weights_tilde[VISION] = 0.0
+        if thermal_audit["motion_weight_factor"] < 1.0 and MOTION in weights_tilde:
+            weights_tilde[MOTION] *= thermal_audit["motion_weight_factor"]
+        weight_sum = sum(weights_tilde.values())
+        fail_closed = not (weight_sum > 0.0 and isfinite(weight_sum))
+        if fail_closed:
+            suppression_reasons.append("zero_total_weight_fail_closed")
 
         weighted_score = 0.0
-        weight_sum = 0.0
-        for modality, (_item, effective) in selected.items():
-            mod_weight = weights.get(modality, 1.0)
-            weighted_score += mod_weight * effective
-            weight_sum += mod_weight
-        if weight_sum > 0:
+        if not fail_closed:
+            for modality, (_item, effective) in selected.items():
+                weighted_score += weights_tilde[modality] * effective
             weighted_score /= weight_sum
+
+        effective_weights = {
+            modality: (weight / weight_sum if not fail_closed else 0.0)
+            for modality, weight in weights_tilde.items()
+        }
 
         # Temporal coherence: all modalities within one window and motion
         # leading audio by at least the precedence interval is a strong signal.
@@ -247,37 +663,49 @@ class FusionStrategy:
                 if (MOTION in selected and AUDIO in selected
                         and temporal_precedence > 0):
                     lead = event_start.get(AUDIO, 0.0) - event_start.get(MOTION, 0.0)
-                    # Audio leading motion by a clear margin contradicts the
-                    # expected impact-then-scream ordering.
                     if lead < -temporal_precedence:
                         temporal_coherence = 0.5
             else:
                 temporal_coherence = 0.5
 
-        if len(selected) == 0:
+        if len(selected) == 0 or fail_closed:
             decision = INDETERMINATE
-        elif weighted_score >= threshold:
+        elif weighted_score >= threshold and len(selected) >= MIN_FUSION_MODALITIES:
             decision = EMERGENCY
         else:
             decision = NORMAL
-        if require_two and len(selected) == 1 and decision == EMERGENCY:
+        if require_two and len(selected) < MIN_FUSION_MODALITIES and decision == EMERGENCY:
             decision = NORMAL
 
-        weights_used = {
-            modality: (weights.get(modality, 1.0) / weight_sum if weight_sum > 0 else 0.0)
-            for modality in selected
-        }
         duration_span = (
             max(event_end.values()) - min(event_start.values())
             if event_start and event_end else 0.0
         )
+        audit = {
+            "formula": FORMULA,
+            "weights": dict(weights),
+            "weights_tilde": dict(weights_tilde),
+            "effective_weights": dict(effective_weights),
+            "weight_sum": weight_sum,
+            "suppression_reasons": list(suppression_reasons),
+            "context": ctx,
+            "thermal": thermal_audit,
+            "rejected_modalities": rejected,
+            "fail_closed": fail_closed,
+        }
+        self.trace.append({
+            "decision": decision,
+            "score": weighted_score,
+            "timestamp": latest_timestamp,
+            "audit": audit,
+        })
 
         result_dict = {
             "per_modality": {
                 mod: {"effective_score": effective}
                 for mod, (_item, effective) in selected.items()
             },
-            "weights_used": weights_used,
+            "weights_used": dict(effective_weights),
             "weighted_score": weighted_score,
             "threshold": threshold,
             "modalities_count": len(selected),
@@ -286,6 +714,7 @@ class FusionStrategy:
             "event_end": event_end,
             "duration_span": duration_span,
             "temporal_coherence": temporal_coherence,
+            "fusion_audit": audit,
         }
         if ambient_boosts:
             result_dict["ambient_boosts"] = ambient_boosts
@@ -298,3 +727,71 @@ class FusionStrategy:
             raw_features=result_dict,
             decision=decision,
         )
+
+    def replay(self) -> List[dict]:
+        """Replayable, evidence-free audit of every fusion decision."""
+        import copy
+        return copy.deepcopy(self.trace)
+
+
+class FusionSession:
+    """Composes fusion, temporal persistence, Stage-2 gating and budget logging."""
+
+    def __init__(self, config: object = None):
+        self.config = config if isinstance(config, dict) else {}
+        self.strategy = FusionStrategy(self.config)
+        self.temporal = TemporalGate(self.config)
+        self.stage2 = Stage2Gate(self.config)
+        self.budget = BudgetMonitor(self.config)
+        self.trace: List[dict] = []
+
+    def decide(
+        self,
+        scores: List[ModalityScore],
+        timestamp_ms: float,
+        context: object = None,
+        stage1_latency_ms: object = None,
+    ) -> dict:
+        budget = None
+        if stage1_latency_ms is not None:
+            budget = self.budget.observe(stage1_latency_ms)
+        fusion = self.strategy.decide(
+            scores, self.config, context,
+            skip_ambient_boost=bool(budget and budget["degraded"]),
+        )
+        audit = fusion.raw_features["fusion_audit"]
+        gate = self.temporal.submit(
+            fusion.score, timestamp_ms,
+            modalities=fusion.raw_features["modalities_count"],
+            valid=fusion.decision != INDETERMINATE and not audit["rejected_modalities"],
+        )
+        ctx = audit["context"]
+        stage2 = self.stage2.evaluate(
+            tau_pre=ctx.get("tau_pre"), lux=ctx.get("lux"), proximity=ctx.get("proximity")
+        )
+        budget = None
+        if stage1_latency_ms is not None:
+            budget = self.budget.observe(stage1_latency_ms)
+            if budget["degraded"]:
+                fusion.raw_features.pop("ambient_boosts", None)
+        decision = {
+            "fusion": fusion,
+            "gate": gate,
+            "stage2": stage2,
+            "budget": budget,
+            "alert": bool(gate["alert"] and stage2["conjunction"]),
+        }
+        self.trace.append({
+            "timestamp_ms": timestamp_ms,
+            "score": fusion.score,
+            "decision": fusion.decision,
+            "gate": dict(gate),
+            "stage2": dict(stage2),
+            "budget": dict(budget) if budget else None,
+            "alert": decision["alert"],
+        })
+        return decision
+
+    def replay(self) -> List[dict]:
+        import copy
+        return copy.deepcopy(self.trace)

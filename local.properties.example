@@ -1,0 +1,12 @@
+# Human BlackBox v2 — local Android SDK configuration template.
+# Copy this file to local.properties and set sdk.dir to your Android SDK path.
+# local.properties is machine-local and must not be committed.
+# sdk.dir must point at an SDK already installed on this machine; alternatively
+# export ANDROID_HOME or ANDROID_SDK_ROOT. Never commit the real local.properties.
+#
+# Linux example:   sdk.dir=/home/<user>/Android/Sdk
+# macOS example:   sdk.dir=/Users/<user>/Library/Android/sdk
+# Windows example: sdk.dir=C\:\\Users\\<user>\\AppData\\Local\\Android\\Sdk
+sdk.dir=/path/to/Android/Sdk
+
+# Keep credentials, tokens, signing passwords and other secrets out of this file.

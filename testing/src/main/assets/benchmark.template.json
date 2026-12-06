@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0.0",
+  "record_id": "TBD",
+  "device_model": "TBD",
+  "os_version": "TBD",
+  "app_version": "TBD",
+  "model_ids": {
+    "audio": "TBD",
+    "motion": "TBD",
+    "vision": "TBD",
+    "fusion": "TBD"
+  },
+  "asset_ids": {
+    "model_bundle": "TBD",
+    "dataset_manifest": "TBD",
+    "class_map": "TBD"
+  },
+  "modality": null,
+  "sample_count": null,
+  "latency_ms": {
+    "mean_ms": null,
+    "p95_ms": null,
+    "max_ms": null,
+    "raw_samples_ms": []
+  },
+  "source_label": "TBD",
+  "captured_at": "TBD"
+}

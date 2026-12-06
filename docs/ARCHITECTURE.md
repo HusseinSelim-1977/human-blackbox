@@ -16,11 +16,17 @@ tested deterministically with stubs.
 
 ## v2 module and deployment view (skeleton, unbuilt)
 
-The 11-module Gradle project (`settings.gradle.kts`) is present with build files
-and source skeletons. The diagram below is the intended v2 wiring; it is **not a
-record of a running build**. Kotlin modules have not been compiled, models are
-absent, and the app screen is a stub. The Python pipeline described later in
-this document is the only runnable implementation today.
+The 12-module Gradle project (`settings.gradle.kts`) is present with build files
+and source skeletons, plus no-download wrapper shims and local tool scripts. The
+diagram below is the intended v2 wiring; it is **not a record of a running
+build**. Kotlin modules have not been compiled, model assets are absent (so the
+local runtime uses heuristics), and the app screen is a stub. Firebase config,
+dataset provisioning, target hardware and device benchmarks are out of scope
+here. The build also requires JDK 17 (or 21); the Java 27 on `PATH` in this
+checkout is outside the range supported by AGP 8.5.2 / Gradle 8.7 / Kotlin
+2.0.20 and blocks it. Firebase database (Firestore/Realtime Database) setup is
+out of scope and is not described in the documentation. The Python pipeline
+described later in this document is the only runnable implementation today.
 
 ```mermaid
 flowchart TD

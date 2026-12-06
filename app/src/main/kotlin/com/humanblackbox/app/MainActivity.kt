@@ -24,11 +24,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -49,13 +49,17 @@ import androidx.compose.ui.unit.dp
 import com.humanblackbox.cloud.FcmRegistrationStatus
 import com.humanblackbox.cloud.FcmTopicRegistrar
 import com.humanblackbox.core.Decision
+import com.humanblackbox.core.LocalModelRuntime
 import com.humanblackbox.core.Modality
 import com.humanblackbox.data.PrivacySettings
+import com.humanblackbox.localruntime.createLocalModelRuntime
+import com.humanblackbox.sensors.LiveHardwareAdapters
+import com.humanblackbox.sensors.createLiveHardwareAdapters
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private enum class AppSection(val label: String) {
-    SOS("SOS"), CONTACTS("Contacts"), HISTORY("History"), MODELS("Models"), PRIVACY("Privacy"),
+    LIVE("LIVE"), SOS("SOS"), CONTACTS("CONTACTS"), HISTORY("HISTORY"), MODELS("MODELS"), PRIVACY("PRIVACY"),
 }
 
 /** Inside the required 10–30 s check-in window. */
@@ -78,6 +82,19 @@ private val CheckInStateSaver = listSaver<LocalCheckInState?, Any>(
     },
 )
 
+private val DarkColors = darkColorScheme(
+    primary = Color(0xFF7AE7C7),
+    onPrimary = Color(0xFF080A0E),
+    surface = Color(0xFF11151C),
+    onSurface = Color(0xFFE9EEF6),
+    surfaceVariant = Color(0xFF222A36),
+    onSurfaceVariant = Color(0xFFE9EEF6),
+    background = Color(0xFF080A0E),
+    onBackground = Color(0xFFE9EEF6),
+    error = Color(0xFFFF6473),
+    onError = Color(0xFF080A0E),
+)
+
 /** Explicit fallback when system colours do not give enough contrast. */
 private val HighContrastColors = darkColorScheme(
     primary = Color.White,
@@ -95,31 +112,33 @@ private val HighContrastColors = darkColorScheme(
 )
 
 /**
- * UI shell. Everything shown here is either user-entered, persisted locally,
- * or explicitly marked unavailable. No model, benchmark or contact is faked.
- *
- * Wired: Compose navigation, runtime permission requests, manual SOS controller
- * with a cancelable local check-in, encrypted local contacts/history, privacy
- * kill switches, high-contrast fallback and an explicit FCM alert opt-in.
- * Model inference is not wired; manual SOS and its escalation stay local-only.
+ * Local-only UI shell. The default screen binds the in-process heuristic
+ * runtime to live camera/audio/IMU adapters. Benchmarks, timings and council
+ * text are rendered only when the runtime supplies them; no accuracy claim is
+ * made and no network, emergency call or SMS is performed by the SOS path.
  */
 class MainActivity : ComponentActivity() {
     private val privacySettings by lazy { PrivacySettings(applicationContext) }
     private val eventStore by lazy { LocalEventStore(applicationContext) }
     private val sosController: ManualSosController by lazy { LocalManualSosController() }
     private val notifier by lazy { LocalAlertNotifier(applicationContext) }
+    private val runtime: LocalModelRuntime by lazy { createLocalModelRuntime(applicationContext) }
+    private val adapters: LiveHardwareAdapters by lazy { createLiveHardwareAdapters(applicationContext) }
+    private val adapterBridge by lazy { LiveAdapterBridge(adapters, runtime) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             var highContrast by rememberSaveable { mutableStateOf(false) }
-            MaterialTheme(colorScheme = if (highContrast) HighContrastColors else lightColorScheme()) {
+            MaterialTheme(colorScheme = if (highContrast) HighContrastColors else DarkColors) {
                 Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     HumanBlackBoxApp(
                         privacySettings = privacySettings,
                         eventStore = eventStore,
                         sosController = sosController,
                         notifier = notifier,
+                        runtime = runtime,
+                        adapterBridge = adapterBridge,
                         highContrast = highContrast,
                         onToggleHighContrast = { highContrast = it },
                     )
@@ -135,13 +154,15 @@ private fun HumanBlackBoxApp(
     eventStore: LocalEventStore,
     sosController: ManualSosController,
     notifier: LocalAlertNotifier,
+    runtime: LocalModelRuntime,
+    adapterBridge: LiveAdapterBridge,
     highContrast: Boolean,
     onToggleHighContrast: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var section by rememberSaveable { mutableStateOf(AppSection.SOS) }
+    var section by rememberSaveable { mutableStateOf(AppSection.LIVE) }
     var testMode by rememberSaveable { mutableStateOf(false) }
     var contacts by remember { mutableStateOf(eventStore.contacts()) }
     var events by remember { mutableStateOf(eventStore.events()) }
@@ -155,6 +176,18 @@ private fun HumanBlackBoxApp(
         mutableStateOf<LocalCheckInState?>(null)
     }
     var checkInEpoch by rememberSaveable { mutableIntStateOf(0) }
+
+    val snapshot by runtime.snapshot.collectAsState()
+
+    DisposableEffect(runtime, adapterBridge) {
+        runtime.start()
+        val wiring = scope.launch { adapterBridge.start() }
+        onDispose {
+            wiring.cancel()
+            adapterBridge.stop()
+            runtime.stop()
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -184,7 +217,18 @@ private fun HumanBlackBoxApp(
     val evidenceConsent by privacySettings.evidenceUploadConsent().collectAsState(initial = false)
 
     val modelAssets = remember {
-        context.assets.list("").orEmpty().filter { it.endsWith(".tflite", ignoreCase = true) }
+        context.assets.list("models").orEmpty()
+            .filter { it.endsWith(".tflite", ignoreCase = true) }
+            .sorted()
+    }
+
+    // A granted camera/mic permission changes adapter availability; re-open the
+    // local streams so the runtime sees the newly available hardware.
+    LaunchedEffect(permissionEpoch) {
+        if (permissionEpoch == 0) return@LaunchedEffect
+        adapterBridge.stop()
+        runtime.start()
+        adapterBridge.start()
     }
 
     LaunchedEffect(checkInEpoch) {
@@ -203,6 +247,7 @@ private fun HumanBlackBoxApp(
     }
 
     fun onSos() {
+        runtime.manualSos()
         val decision = sosController.trigger(testMode)
         val location = if (locationConsent && hasLocationPermission(context)) CoarseLocation.read(context) else null
         eventStore.addEvent(
@@ -249,6 +294,21 @@ private fun HumanBlackBoxApp(
         SectionTabs(current = section, onSelect = { section = it })
         Box(modifier = Modifier.weight(1f)) {
             when (section) {
+                AppSection.LIVE -> LiveDashboard(
+                    snapshot = snapshot,
+                    checkIn = checkIn,
+                    notice = notice,
+                    cameraGranted = cameraGranted,
+                    micGranted = micGranted,
+                    onBindPreview = { preview, owner -> adapterBridge.bindCamera(preview, owner) },
+                    onRequestCamera = {
+                        permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
+                    },
+                    onRequestMic = {
+                        permissionLauncher.launch(arrayOf(Manifest.permission.RECORD_AUDIO))
+                    },
+                    onConfirmCheckIn = { onConfirmCheckIn() },
+                )
                 AppSection.SOS -> SosSection(
                     contacts = contacts,
                     events = events,
@@ -298,7 +358,7 @@ private fun HumanBlackBoxApp(
                         lastDecision = null
                     },
                 )
-                AppSection.MODELS -> StatusSection(modelAssets = modelAssets)
+                AppSection.MODELS -> StatusSection(snapshot = snapshot, modelAssets = modelAssets)
                 AppSection.PRIVACY -> PrivacySection(
                     audioEnabled = audioEnabled,
                     motionEnabled = motionEnabled,
@@ -368,11 +428,11 @@ private fun HumanBlackBoxApp(
             }
             Button(
                 onClick = { onSos() },
-                modifier = Modifier.fillMaxWidth().height(112.dp).semantics {
+                modifier = Modifier.fillMaxWidth().height(88.dp).semantics {
                     contentDescription = if (testMode) {
-                        "Test SOS: record a local test event, no external service contacted"
+                        "Test SOS: local runtime only, no external service contacted"
                     } else {
-                        "Local SOS: record locally, check in to cancel escalation, no emergency call"
+                        "Local SOS: local runtime only, no emergency call, SMS or cloud upload"
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
@@ -384,9 +444,9 @@ private fun HumanBlackBoxApp(
             }
             Text(
                 "Assistive tool only — not authoritative emergency detection. " +
-                    "No emergency calls are placed.",
+                    "No emergency calls, SMS or cloud uploads.",
                 color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodySmall,
             )
         }
     }
@@ -398,11 +458,11 @@ private fun SectionTabs(current: AppSection, onSelect: (AppSection) -> Unit) {
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        AppSection.values().forEach { item ->
+        AppSection.entries.forEach { item ->
             val selected = item == current
             Button(
                 onClick = { onSelect(item) },
-                modifier = Modifier.heightIn(min = 48.dp).semantics {
+                modifier = Modifier.heightIn(min = 44.dp).semantics {
                     contentDescription = "Open ${item.label} section"
                 },
                 colors = ButtonDefaults.buttonColors(

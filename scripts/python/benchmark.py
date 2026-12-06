@@ -15,9 +15,21 @@ Accepted input shapes:
 Criteria: --criterion chooses mean, p95 or max. p95 is nearest-rank and
 matches the Kotlin helper in testing/. PASS means selected statistic <=
 --threshold-ms. The verdict describes only the supplied samples: it does not
-establish an app, device or model result. Attach --source-label and record
-date, hardware/OS, dataset manifest hash and model checksum; otherwise label
-any reported value TBD / unmeasured. No network access or download occurs.
+establish an app, device or model result. Pass --synthetic (or include
+"synthetic" in --source-label) when the samples are placeholders: the output is
+then explicitly labelled as not an app or device measurement. Attach
+--source-label and record date, hardware/OS, dataset manifest hash and model
+checksum; otherwise label any reported value TBD / unmeasured. No network
+access or download occurs.
+
+Since the source-label requirement was added, a real (non-synthetic) summary
+requires --source-label identifying the operator's device/OS/run. Labels such
+as "fake", "fabricated", "placeholder", "TBD" or "unknown" are rejected. The
+input itself is also checked for declared fabrication or the
+"[INSERT MEASURED VALUE]" sentinel: it is rejected rather than summarised as
+if it were a measurement. --synthetic remains a backward-compatible escape
+hatch for explicitly synthetic placeholder samples; it omits the real-source
+label requirement but still denies that the samples are app/device results.
 """
 
 from __future__ import annotations
@@ -34,6 +46,49 @@ LIST_KEYS = ("values", "samples", "measurements", "latencies", "results")
 DISCLAIMER = (
     "SUPPLIED MEASUREMENTS only; not app measurements and not collected by this script."
 )
+SYNTHETIC_DISCLAIMER = (
+    "SYNTHETIC SUPPLIED SAMPLES: not app measurements, not device measurements "
+    "and not collected by this script."
+)
+SENTINEL = "[INSERT MEASURED VALUE]"
+FABRICATED_LABEL_TOKENS = (
+    "fabricated", "fake", "invented", "hallucinated", "made up", "made-up",
+    "placeholder", "dummy", "mock", "tbd", "unknown", "n/a", "not measured",
+    "not_measured", "insert measured value",
+)
+SYNTHETIC_LABEL = "operator-declared synthetic placeholder samples"
+
+
+def _validate_source_label(label: str | None, synthetic: bool) -> str:
+    text = (label or "").strip()
+    if synthetic and not text:
+        return SYNTHETIC_LABEL
+    if not text:
+        raise ValueError(
+            "--source-label is required for operator-supplied measurements "
+            "(device/OS/run, date and provenance); use --synthetic for placeholders"
+        )
+    lowered = text.lower()
+    if any(token in lowered for token in FABRICATED_LABEL_TOKENS):
+        raise ValueError(
+            f"--source-label {text!r} declares fabricated/unmeasured data; "
+            "supply a real source label or pass --synthetic for placeholders"
+        )
+    return text
+
+
+def _reject_fabricated_input(path: Path, text: str, payload: Any, synthetic: bool) -> None:
+    if SENTINEL.lower() in text.lower():
+        raise ValueError(f"{path}: contains the unmeasured {SENTINEL} sentinel")
+    declared = payload if isinstance(payload, dict) else {}
+    if declared.get("fabricated") is True or declared.get("measured") is False:
+        if not synthetic:
+            raise ValueError(f"{path}: declares fabricated / unmeasured input; pass --synthetic if intentional")
+    source_kind = str(declared.get("source_kind", "")).lower()
+    if source_kind in {"fabricated", "invented", "hallucinated", "unmeasured", "not_measured"} and not synthetic:
+        raise ValueError(f"{path}: source_kind={source_kind!r} is fabricated / unmeasured")
+    if "source_label" in declared and not isinstance(declared["source_label"], str):
+        raise ValueError(f"{path}: source_label inside the input must be a string")
 
 
 def _is_number(value: Any) -> bool:
@@ -105,7 +160,9 @@ def _is_numeric_cell(cell: str) -> bool:
     return True
 
 
-def summarize(values: list[float], threshold_ms: float, criterion: str) -> dict[str, Any]:
+def summarize(
+    values: list[float], threshold_ms: float, criterion: str, synthetic: bool = False
+) -> dict[str, Any]:
     if not values:
         raise ValueError("no latency samples were supplied")
     if any(not math.isfinite(value) or value < 0.0 for value in values):
@@ -131,8 +188,14 @@ def summarize(values: list[float], threshold_ms: float, criterion: str) -> dict[
         "criterion": criterion,
         "budget_pass": passed,
         "verdict": "PASS" if passed else "FAIL",
-        "source_kind": "supplied measurements",
-        "disclaimer": DISCLAIMER,
+        "source_kind": (
+            "synthetic operator-supplied samples"
+            if synthetic
+            else "operator-supplied measurements"
+        ),
+        "synthetic_input": synthetic,
+        "not_app_or_device_measurement": True,
+        "disclaimer": SYNTHETIC_DISCLAIMER if synthetic else DISCLAIMER,
     }
 
 
@@ -146,31 +209,41 @@ def main() -> None:
     parser.add_argument("--threshold-ms", type=float, required=True, help="operator-supplied latency budget in ms; required for PASS/FAIL, no default")
     parser.add_argument("--column", help="exact CSV header holding latency values (auto-detects latency_ms/values/samples/...)")
     parser.add_argument("--criterion", choices=("p95", "mean", "max"), default="p95", help="statistic compared with the budget; p95 is nearest-rank (default: p95)")
-    parser.add_argument("--source-label", help="label for the supplied source (device/OS/run); echoed in the output")
+    parser.add_argument("--source-label", help="required for real samples: operator-supplied device/OS/run provenance; synthetic placeholder runs may omit it")
+    parser.add_argument(
+        "--synthetic",
+        action="store_true",
+        help="declare samples are synthetic placeholders; output denies app/device measurement",
+    )
     parser.add_argument("--format", choices=("text", "json"), default="text", help="human-readable summary or JSON record of supplied measurements")
     args = parser.parse_args()
 
     try:
         if not args.input.is_file():
             raise ValueError(f"input file not found: {args.input}")
+        synthetic = args.synthetic or "synthetic" in (args.source_label or "").lower()
+        source_label = _validate_source_label(args.source_label, synthetic)
         text = args.input.read_text(encoding="utf-8")
         if args.input.suffix.lower() == ".json":
-            values = _values_from_json(json.loads(text))
+            payload = json.loads(text)
+            _reject_fabricated_input(args.input, text, payload, synthetic)
+            values = _values_from_json(payload)
         elif args.input.suffix.lower() == ".csv":
+            _reject_fabricated_input(args.input, text, {}, synthetic)
             values = _values_from_csv(args.input, args.column)
         else:
             raise ValueError("input must be a .json or .csv file")
-        report = summarize(values, args.threshold_ms, args.criterion)
+        report = summarize(values, args.threshold_ms, args.criterion, synthetic=synthetic)
     except (ValueError, OSError, json.JSONDecodeError) as exc:
         raise SystemExit(f"benchmark summary failed: {exc}") from exc
 
     report["input_name"] = args.input.name
-    report["source_label"] = args.source_label or "unlabelled supplied file"
+    report["source_label"] = source_label
 
     if args.format == "json":
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
-        print(f"SOURCE: {DISCLAIMER}")
+        print(f"SOURCE: {report['disclaimer']}")
         print(f"Input: {report['input_name']} ({report['source_label']})")
         print(f"Samples: {report['samples']}")
         print(

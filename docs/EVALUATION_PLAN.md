@@ -1,10 +1,15 @@
 # Evaluation Plan — Human BlackBox v2
 
 **No results are claimed in this document.** No v2 build, model artifact,
-dataset, device hardware or benchmark run exists in this checkout. Everything
-below is a protocol to execute once inputs are supplied. Recorded values must
-include command, date, hardware/OS, dataset manifest hash, model checksums and
-software versions; otherwise mark `TBD / unmeasured`.
+dataset, device hardware or benchmark run exists in this checkout. The build
+prerequisites are SDK 34, AGP 8.5.2, Gradle 8.7 and JDK 17 (or 21; Java 27 on
+`PATH` here is unsupported and blocks the build); see
+[`OPERATOR_PROVISIONING.md`](./OPERATOR_PROVISIONING.md). Everything below is a
+protocol to execute once inputs are supplied. Recorded values must include
+command, date, hardware/OS, dataset manifest hash, model checksums and software
+versions; otherwise mark `TBD / unmeasured`. Firebase configuration and any
+Firebase database setup are out of scope and are not needed for the local-only
+protocol; no raw media upload is claimed.
 
 > **Assistive tool only — not authoritative emergency detection.** Evaluation
 > does not authorize automatic emergency calls; any such feature requires
@@ -70,8 +75,11 @@ baseline run on one dataset with a learned model on another.
 ## 4. Execution sequence
 
 1. Validate dataset manifests and record hashes; freeze class map and splits.
-2. Verify all 11 modules build on the target device/toolchain (see
-   [`PHASED_PLAN.md`](./PHASED_PLAN.md)); record any module that cannot run.
+2. Verify a supported JDK is active and all 12 modules build on the
+   operator-supplied toolchain (see [`PHASED_PLAN.md`](./PHASED_PLAN.md) and the
+   SDK/Gradle/JDK/model/hardware and real-build steps in
+   [`OPERATOR_PROVISIONING.md`](./OPERATOR_PROVISIONING.md)); record any module
+   that cannot run.
 3. Run baseline Python suite and baseline inference on the frozen test split.
 4. Run per-modality v2 inference, then fused decisions, then full alert path
    with countdown cancellation exercised.
@@ -96,5 +104,6 @@ baseline run on one dataset with a learned model on another.
 ## 6. Current status
 
 All metrics in this plan are **TBD / unmeasured**. No evaluation dataset,
-license, model artifact, Gradle build or target hardware is present, and no
-benchmark has been run in this checkout.
+license, model artifact, Gradle build or target hardware is present; Java 27 on
+`PATH` currently blocks the build, and no benchmark has been run in this
+checkout.

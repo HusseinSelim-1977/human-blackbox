@@ -3,9 +3,8 @@
 Wires the three modality detectors, the fusion strategy, the rolling
 evidence buffer and the alert sender into a single safety-gated flow.
 
-The canonical fusion implementation is :class:`modules.fusion.FusionStrategy`;
-it is injected by the caller. ``modules.fusion_enhanced`` is an experimental
-extension and is *not* wired in by default.
+The canonical fusion implementation is :class:`modules.fusion_enhanced.FusionStrategy`;
+it is injected by the caller.
 
 Only :mod:`modules.types` is imported at module level so that the pipeline
 can be unit-tested with stubs and never pulls in optional model runtimes.

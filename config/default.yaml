@@ -81,6 +81,27 @@ fusion:
   # Event duration: track first-to-last timestamp per modality
   event_duration_window: 0.35
 
+  # Context-aware fusion and persistence policy (operator-controlled).
+  context:
+    lux_min: 5.0                 # below this, VISION weight is zeroed
+    occlusion_key: "occluded"    # context tag/raw-feature key carrying occlusion
+  temporal:
+    ema_alpha: 1.0               # EMA smoothing, must be in (0, 1]
+    confirmation_ms: 1500        # Delta_t: continuous above-threshold duration
+    max_gap_ms: 500              # larger timestamp gaps reset the streak
+  stage2:
+    tau_pre_min: 0.18            # minimum motion-before-audio precedence
+    lux_min: 5.0
+    proximity_required: true
+    proximity_max_distance: 2.0  # only used when proximity is a distance
+  thermal:
+    temperature_high: 40.0       # excursion bounds, Celsius
+    temperature_low: 10.0
+    motion_weight_factor: 0.0    # 0 suppresses motion-only evidence entirely
+  budget:
+    # Operator-supplied only; null means no budget claim is made.
+    stage1_budget_ms: null
+
 # System behavior
 inference_timeout_ms: 100
 batch_size: 16

@@ -6,7 +6,14 @@ plugins {
 android {
     namespace = "com.humanblackbox.testing"
     compileSdk = 34
-    defaultConfig { minSdk = 29 }
+    defaultConfig {
+        minSdk = 29
+        // Unmeasured defaults: the operator must override these with
+        // -e stage1_p95_budget_ms=... / -e delegate_fallback_budget=...
+        // (or replace the sentinel in their own BuildConfig variant).
+        buildConfigField("String", "STAGE1_P95_BUDGET_MS", "\"[INSERT MEASURED VALUE]\"")
+        buildConfigField("String", "DELEGATE_FALLBACK_RATE_BUDGET", "\"[INSERT MEASURED VALUE]\"")
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -77,9 +78,16 @@ def _split_size(value: Any) -> str:
     return "not declared"
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("manifest", type=Path, help="operator-supplied JSON manifest")
+    parser.add_argument(
+        "--verify-freeze",
+        action="store_true",
+        help="also verify split hashes, subject disjointness and the frozen class map",
+    )
+    parser.add_argument("--label-map", type=Path, help="frozen label map for --verify-freeze")
+    parser.add_argument("--split-root", type=Path, help="base directory for split file paths")
     args = parser.parse_args()
 
     try:
@@ -94,6 +102,23 @@ def main() -> None:
     print(f"OK: license={license_id} provenance=present splits={sizes}")
     print("Safe summary only: no paths, identifiers or URLs are printed.")
 
+    if args.verify_freeze:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from freeze_verifier import validate_dataset_freeze
+
+        frozen = validate_dataset_freeze(args.manifest, args.label_map, args.split_root)
+        reconciliation = frozen.get("reconciliation", {})
+        print(
+            "Freeze check: "
+            f"status={'fail' if frozen['violations'] else 'pass'} "
+            f"primary={reconciliation.get('primary_counts')} "
+            f"abstention_rate={reconciliation.get('abstention_rate')}"
+        )
+        if frozen["violations"]:
+            print("violation codes: " + ", ".join(sorted({v["code"] for v in frozen["violations"]})))
+            return 1
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
