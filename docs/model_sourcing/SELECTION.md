@@ -25,13 +25,13 @@ Recorded 2026-12-10. Contract authority: `CONTRACTS.md`. License verdicts below 
 | vision_detector | YOLOv8 / YOLO11 | Ultralytics; **AGPL-3.0** | native `[1,84,N]`, needs NMS | B/C | **Blocked**: copyleft (X3) |
 | vision_pose | **MoveNet SinglePose Lightning (TF2 SavedModel)** | Kaggle `google/movenet/TensorFlow2/singlepose-lightning/4`; Apache-2.0 | wrapped to `[1,320,320,3] f32 → [1,51]` | **B** | **PASS** — built and verified |
 | vision_pose | MediaPipe Pose Landmarker | MediaPipe storage; Apache-2.0 | `.task` bundle, 33 landmarks | B | Rejected: 33 landmarks vs app COCO-17 |
-| vision_temporal | none permissive | needs labeled keypoint sequences | `[1,40]→[1,8]` | C | **Blocked**: only fall video datasets found are NC/request-only (UR Fall) |
+| vision_temporal | **UR Fall (URFD) keypoints** | `fenix.ur.edu.pl/~mkepski/ds/data/`; **CC BY-NC-SA 4.0**, research use approved by operator; no raw data committed | features computed app-exactly, then a `[1,10,46]` window head | C | **INSTALLED** — gate PASS on held-out group 5 |
 | fusion | paper method | abstract says procedural sensor fusion, no network | app is learned `[1,8,27]→[1,11]` | D | **Blocked**: Tier D needs approval |
 | fusion | torchvision/net | no matching pretrained model exists | — | — | No Tier A/B source |
 
-## Built artifacts (staged, not installed)
+## Built artifacts (installed)
 
-Both are staged in `/tmp/models/`; nothing was copied into `app/src/main/assets/models/`.
+The vision trio is installed together in `app/src/main/assets/models/` after the temporal gate passed. `motion.tflite` is also installed; `audio.tflite` and `fusion.tflite` remain absent.
 
 ### `vision_detector.tflite`
 
@@ -52,6 +52,18 @@ Both are staged in `/tmp/models/`; nothing was copied into `app/src/main/assets/
 - Size 9,424,784 B; sha256 `71f0d0a430741d11ff03094b836c9b9d657ca5729e9102cb8d3e8780ab432236`.
 - Checks: finite, varies with input, 51 values.
 
+### `vision_temporal.tflite`
+
+- Provenance: trained in this session on keypoint features extracted from the official UR Fall cam0 preview videos + official annotation CSVs. UR Fall is **CC BY-NC-SA 4.0**; the operator approved research use, and no raw dataset or video is committed.
+- Pipeline: `extract_urfall.py` reproduces the app's crop/scale, MoveNet pose, and 46-dim smoothing/delta features; `train_temporal.py` builds 10-frame windows, torso-canonicalises and standardises inside the exported graph.
+- Labels: event semantics — FALL = posture-`0` frame in a `fall-*` sequence; ADL lie-downs are hard negatives; post-fall lying is outside the mask and scored as a fire rate.
+- Split: fit groups 1–3, tune group 4 (threshold only), test group 5 (never used for fit/threshold).
+- Training: all sampling phases per stride (5/10/15 fps = strides 6/3/2), equal total weight per rate, 80 epochs, seeds 1–5. Selected seed 2 at t = 0.99.
+- Shape: `[1,10,46]` float32 → `[1,8]` float32; all `TFLITE_BUILTINS`; no `WHILE`/`READ_VARIABLE`.
+- Size 71,136 B; sha256 `d453b5943d9e7208582d774585baa3e50dd3bd50dc3f5ad3a4b8b14142a55a91`.
+- Held-out group-5 test: 5 fps 5/6 falls, 0/5 ADL (AUC 0.988); 10 fps 6/6, 0/5 (AUC 0.985); 15 fps 5/6, 1/5 (AUC 0.970). Gate PASS; TFLite/Keras max logit delta 3.8e-6.
+- Caveat: group 4 tune detects only 3/6 falls at the selected threshold vs 6/6 on test, so treat this as one held-out split, not a population guarantee.
+
 ## X1–X5 (paper vs app) — resolved
 
 | ID | Paper | App | Decision |
@@ -64,13 +76,13 @@ Both are staged in `/tmp/models/`; nothing was copied into `app/src/main/assets/
 
 ## Chosen routes
 
-- **vision_detector**: Tier B, SSD MobileNet V2 FPNLite wrapper — **built; not installed (trio)**.
-- **vision_pose**: Tier B, MoveNet Lightning wrapper — **built; not installed (trio)**.
-- **vision_temporal**: Tier C on UR Fall (research use approved) — **next**.
+- **vision_detector**: Tier B, SSD MobileNet V2 FPNLite wrapper — **installed**.
+- **vision_pose**: Tier B, MoveNet Lightning wrapper — **installed**.
+- **vision_temporal**: Tier C on UR Fall (research use approved) — **installed**; `[1,10,46]` window gate PASS on group 5.
 - **motion**: Tier C on **IPqM-Fall (CC BY-4.0, verified)** — installed; F1 0.895, FPR 0.005 on held-out ID13–15; exact `encodeWindow` parity.
 - **audio**: Kotlin `logMel` fixed to a real FFT + 64-band mel (`audio_features.py` twin); no model until a permissive labeled set is chosen (ESC-50 NC blocked).
 - **fusion**: heuristic active; learned model blocked on real multimodal data.
 
 ## Vision trio consequence
 
-Per the all-or-nothing loader rule, the detector and pose artifacts are **not installed** while `vision_temporal.tflite` does not exist. UR Fall use is now approved, so temporal is the unblocking step.
+The all-or-nothing loader rule is satisfied: detector, pose and temporal are all present and installed. `check_local_models.py --asset-base app/src/main/assets` reports 4/6 present; audio and fusion are intentionally absent and use their fallbacks.

@@ -100,7 +100,7 @@ def download(videos: Path, labels: Path) -> dict[str, str]:
 
 
 def read_labels(labels_dir: Path) -> dict[str, dict[int, int]]:
-    """seq -> {1-based frame -> 0 normal / 1 fall} from the official CSVs."""
+    """seq -> {1-based frame -> raw posture}: -1 not lying, 0 falling, 1 lying."""
     out: dict[str, dict[int, int]] = {}
     for name in ("urfall-cam0-falls.csv", "urfall-cam0-adls.csv"):
         path = labels_dir / name
@@ -113,7 +113,7 @@ def read_labels(labels_dir: Path) -> dict[str, dict[int, int]]:
             seq, frame, label = parts[0], int(parts[1]), int(parts[2])
             if label not in (-1, 0, 1):
                 raise SystemExit(f"unexpected label {label} in {name}")
-            out.setdefault(seq, {})[frame] = 0 if label == -1 else 1
+            out.setdefault(seq, {})[frame] = label
     return out
 
 
@@ -171,7 +171,7 @@ def extract(videos: Path, labels_dir: Path, pose_path: Path) -> dict:
     if out_detail["shape"].tolist() != [1, KEYPOINTS * 3]:
         raise SystemExit(f"unexpected pose output {out_detail['shape']}")
 
-    feats, ys, seqs, frames, groups = [], [], [], [], []
+    feats, ys, seqs, frames, groups, scores, raw_kp, postures = [], [], [], [], [], [], [], []
     per_sequence: dict[str, dict] = {}
     for seq in SEQUENCES:
         video = videos / f"{seq}-cam0.mp4"
@@ -192,7 +192,10 @@ def extract(videos: Path, labels_dir: Path, pose_path: Path) -> dict:
             interp.invoke()
             keypoints = interp.get_tensor(out_detail["index"])[0]
             feats.append(state(keypoints))
+            raw_kp.append(np.asarray(keypoints, dtype=np.float32).reshape(KEYPOINTS, 3).copy())
+            scores.append(np.asarray(keypoints, dtype=np.float32).reshape(KEYPOINTS, 3)[:, 2].copy())
             ys.append(label)
+            postures.append(raw_label)
             seqs.append(seq)
             frames.append(frame_no)
             groups.append(GROUP_BY_SEQUENCE[seq])
@@ -204,9 +207,12 @@ def extract(videos: Path, labels_dir: Path, pose_path: Path) -> dict:
     return {
         "features": np.stack(feats).astype(np.float32),
         "labels": np.asarray(ys, dtype=np.int8),
+        "posture": np.asarray(postures, dtype=np.int8),
         "sequence": np.asarray(seqs),
         "frame": np.asarray(frames, dtype=np.int32),
         "group": np.asarray(groups, dtype=np.int8),
+        "keypoint_scores": np.stack(scores).astype(np.float32),
+        "keypoints": np.stack(raw_kp).astype(np.float32),
         "per_sequence": per_sequence,
     }
 
@@ -237,6 +243,7 @@ def main() -> None:
         "smoothing": float(SMOOTHING),
         "delta_keypoints": list(DELTA_KEYPOINTS),
         "labels": "fall sequences: -1=NORMAL, 0/1=FALL; adl sequences: all NORMAL",
+        "posture": "raw CSV column 3 per frame (-1 not lying, 0 falling, 1 lying)",
         "split_groups": {"fit": [1, 2, 3], "tune": [4], "test": [5]},
         "sequences": data["per_sequence"],
         "samples": int(data["labels"].size),

@@ -18,14 +18,16 @@ import kotlin.math.exp
 import kotlin.system.measureNanoTime
 
 /**
- * YOLO11-nano detector + MoveNet/BlazePose-style keypoints, followed by a
- * lightweight temporal head (keypoint smoothing + transition features, no
+ * SSD MobileNet V2 FPNLite detector + MoveNet Lightning keypoints, followed by
+ * a lightweight temporal head (keypoint smoothing + transition features, no
  * optical flow).
  *
  * Detector input: `[1, 320, 320, 3]` float32 RGB in [0,1].
  * Pose input:     `[1, 320, 320, 3]` float32 RGB in [0,1].
- * Temporal head:  `[1, 17*2 + 6]` float32 (17 smoothed xy keypoints plus
- * normalised wrist/hip/head transition deltas).
+ * Temporal head:  `[1, 10, 46]` float32: the last ten frame features (17
+ * smoothed xy keypoints plus 12 transition deltas for head, shoulders,
+ * elbows and hips). The window is padded with the first vector at the start
+ * of a sequence.
  * Output:         `[1, CLASS_COUNT + 1]` float32 (last logit = unknown).
  *
  * Vision is user-disableable and frames are skipped dynamically to hold 5-15 FPS.
@@ -38,8 +40,14 @@ class VisionClassifier(
 ) {
     val modality: Modality = Modality.VISION
 
-    private val smoothed = FloatArray(KEYPOINTS * 2)
-    private var previous = FloatArray(KEYPOINTS * 2)
+    private val smoothed = FloatArray(KEYPOINTS * 3)
+    private var previous = FloatArray(KEYPOINTS * 3)
+
+    /** Ring buffer of the last [WINDOW] frame features, oldest first when read. */
+    private val history = Array(WINDOW) { FloatArray(FEATURE_DIM) }
+    private var historyCount = 0
+    private var historyNext = 0
+    private val windowInput = Array(1) { Array(WINDOW) { FloatArray(FEATURE_DIM) } }
 
     fun classify(frame: VisionFrame, fps: Int = 10): Detection {
         require(fps in 5..15) { "fps must be within 5..15" }
@@ -51,8 +59,9 @@ class VisionClassifier(
             pose.run(arrayOf(rgb), keypoints)
         }
         val features = temporalFeatures(keypoints[0])
+        val window = windowOf(features)
         val logits = Array(1) { FloatArray(CLASS_COUNT + 1) }
-        temporalHead.run(arrayOf(features), logits)
+        temporalHead.run(window, logits)
         val probs = softmax(logits[0])
         return Detection(
             modality = modality,
@@ -98,6 +107,27 @@ class VisionClassifier(
         return out
     }
 
+    /**
+     * Appends [features] to the ring buffer and returns a chronological
+     * `[1, WINDOW, FEATURE_DIM]` window. Until [WINDOW] frames have been seen,
+     * the front of the window repeats the earliest vector, matching the
+     * trainer's sequence-start padding.
+     */
+    private fun windowOf(features: FloatArray): Array<Array<FloatArray>> {
+        features.copyInto(history[historyNext])
+        historyNext = (historyNext + 1) % WINDOW
+        if (historyCount < WINDOW) historyCount++
+        val oldest = if (historyCount < WINDOW) 0 else historyNext
+        val pad = WINDOW - historyCount
+        val dst = windowInput[0]
+        for (t in 0 until WINDOW) {
+            val source = if (t < pad) history[oldest]
+            else history[(oldest + t - pad) % WINDOW]
+            source.copyInto(dst[t])
+        }
+        return windowInput
+    }
+
     private fun softmax(logits: FloatArray): FloatArray {
         val max = logits.maxOrNull() ?: 0f
         val exps = FloatArray(logits.size) { exp(logits[it] - max) }
@@ -113,8 +143,10 @@ class VisionClassifier(
         const val INPUT_SIZE = 320
         const val KEYPOINTS = 17
         const val MAX_BOXES = 20
+        const val WINDOW = 10
+        const val FEATURE_DIM = KEYPOINTS * 2 + 12
         private const val SMOOTHING = 0.65f
-        private const val DEFAULT_MODEL_VERSION = "vision-yolo11n-pose-v2-int8"
+        private const val DEFAULT_MODEL_VERSION = "vision-ssd-mobilenetv2-movenet-temporal-f32"
 
         /**
          * Loads all three optional bundled models; returns null if any is absent

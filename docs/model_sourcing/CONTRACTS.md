@@ -72,10 +72,13 @@ Python parity must reproduce the exact sequential low-pass (state carried across
 
 ## vision_temporal.tflite
 
-- Input `[1, 40]` float32: 17 smoothed xy (drop score), then 6 transition deltas.
+- Input `[1, 10, 46]` float32: a 10-frame window of the per-frame feature vector, oldest frame first. Each frame vector is 17 smoothed `(x, y)` pairs (34 values, score dropped), then 12 `|delta|` values for keypoints `[0, 5, 6, 7, 11, 12]` — head, shoulders, elbows, hips — x and y.
 - Output `[1, 8]` float32.
-- Features (`temporalFeatures`, lines 79-99): per-element exponential smoothing `s = 0.65*s + 0.35*raw` (the index expression simplifies to `raw[i]`), then `|s[k] - previous[k]|` for keypoint indices `[0, 5, 6, 7, 11, 12]`, x and y (6 values).
-- `SMOOTHING = 0.65` (line 116).
+- Features (`temporalFeatures`, lines 88-108): per-element exponential smoothing `s = 0.65*s + 0.35*raw` (the index expression simplifies to `raw[i]`), then `|s[k] - previous[k]|` for the six delta keypoints.
+- Window (`windowOf`, lines 116-129): ring buffer of the last `WINDOW = 10` feature vectors. Until the buffer fills, the front of the window repeats the earliest vector; at a sequence start the first vector therefore fills all preceding slots.
+- `SMOOTHING = 0.65`, `WINDOW = 10`, `FEATURE_DIM = 46`.
+- State arrays `smoothed` / `previous` are `KEYPOINTS * 3` = **51**, because the smoothing loop covers x, y and score and the coordinate/delta reads reach index 49 (fixed 2026-12-10; they were wrongly `KEYPOINTS * 2` = 34 and would throw on every vision inference).
+- Contract history: the code originally allocated `17*2 + 6` = 40 output slots while writing 46 values, and the docs said `[1,40]`. The user approved fixing the app to 46 on 2026-12-10. On the same day the user approved the windowed `[1,10,46]` contract after the frame-level `[1,46]` head failed the sequence gate.
 
 ## fusion.tflite
 
