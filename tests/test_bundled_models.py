@@ -1,13 +1,15 @@
 """Guards for bundling operator-supplied TFLite assets into the APK.
 
-The repository deliberately ships no model binaries. These tests keep three
-things true: the asset directory the runtime reads exists, the Gradle
-fail-closed gate stays opt-in and wired to the offline checker, and the checker's
-expected paths match the Kotlin runtime paths. They never fabricate an asset.
+The repository ships only operator-supplied binaries whose hashes are recorded
+in ``docs/model_sourcing/PROGRESS.md``. These tests keep three things true: the
+asset directory the runtime reads exists, the Gradle fail-closed gate stays
+opt-in and wired to the offline checker, and the checker's expected paths match
+the Kotlin runtime paths. They never fabricate an asset.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
 import subprocess
 import sys
@@ -43,12 +45,28 @@ def test_runtime_and_checker_expect_the_same_paths():
     assert kotlin_paths == set(checker.EXPECTED_ASSETS)
 
 
-def test_no_fabricated_binaries_are_committed():
-    committed = sorted(p.name for p in ASSET_DIR.iterdir() if p.name != ".gitkeep")
-    assert committed == [], (
-        "model binaries must be operator-supplied with provenance, not committed "
-        f"by this repo; found {committed}"
+def test_only_expected_binaries_are_committed():
+    committed = {p.name for p in ASSET_DIR.iterdir() if p.name != ".gitkeep"}
+    expected = {Path(relative).name for relative in checker.EXPECTED_ASSETS}
+    assert committed <= expected, (
+        "unexpected model binaries in the assets directory; every asset must be "
+        f"operator-supplied and named in EXPECTED_ASSETS; found {sorted(committed - expected)}"
     )
+
+
+def test_committed_binaries_are_tflite_and_documented():
+    """A committed binary must be a real TFLite file with a recorded sha256."""
+    progress = (ROOT / "docs" / "model_sourcing" / "PROGRESS.md").read_text(encoding="utf-8")
+    committed = sorted(p for p in ASSET_DIR.iterdir() if p.name != ".gitkeep")
+    assert committed, "no bundled model binaries found; the installed artifacts were removed"
+    for path in committed:
+        payload = path.read_bytes()
+        assert payload[4:8] == b"TFL3", f"{path.name} is not a TFLite flatbuffer"
+        digest = hashlib.sha256(payload).hexdigest()
+        assert digest in progress, (
+            f"{path.name} sha256 {digest} is not documented in "
+            "docs/model_sourcing/PROGRESS.md; record provenance before committing"
+        )
 
 
 def test_gradle_gate_is_opt_in_and_fail_closed():

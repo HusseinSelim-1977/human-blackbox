@@ -56,6 +56,17 @@ def test_python_job_is_blocking():
     assert "validate_repo.py" in commands
 
 
+def test_python_job_installs_numpy_dependency():
+    """Test modules import numpy at collection time; CI must install it."""
+    workflow, _ = _load()
+    python = _job(workflow, "python")
+    commands = _run_commands(python)
+    assert "numpy" in commands, (
+        "the blocking Python job does not install numpy, so tests/test_audio_detector.py "
+        "and tests/test_vision_detector.py fail during collection"
+    )
+
+
 def test_kotlin_job_is_advisory():
     workflow, _ = _load()
     kotlin = _job(workflow, "kotlin")
