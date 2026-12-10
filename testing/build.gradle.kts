@@ -8,6 +8,7 @@ android {
     compileSdk = 34
     defaultConfig {
         minSdk = 29
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Unmeasured defaults: the operator must override these with
         // -e stage1_p95_budget_ms=... / -e delegate_fallback_budget=...
         // (or replace the sentinel in their own BuildConfig variant).
@@ -24,4 +25,6 @@ android {
 dependencies {
     implementation(project(":core"))
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
 }

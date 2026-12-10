@@ -21,12 +21,14 @@ Source-to-docs filename map:
 
 ## 0. Baseline (what exists today)
 
-Eight modules, 159 tests, all green; swarm state `COMPLETE / SHIP`, 8/8 SHIP.
+Python baseline: 201 tests passing (observed 2026-12-07 with
+`python3 -m pytest tests/ -q`). The `swarm/` role-play artifacts are not
+evidence and are scheduled for removal in P1.5.
 
 - **Audio** — YAMNet hook + heuristic fallback. Works; fallback is silent.
 - **Motion** — LSTM hook + hand-tuned heuristic. Works; per-instant only.
 - **Vision** — YOLOv8n hook + heuristic fallback. Works; RGB privacy risk.
-- **Fusion** — confidence-gated weights 0.40/0.35/0.25, threshold 0.55,
+- **Fusion** — confidence-gated weights 0.35/0.40/0.25, threshold 0.65,
   temporal coherence, event spans and an optional ambient Z-score boost. No
   error guarantee, cost-blind.
 - **Buffer** — XOR + HMAC stand-in, 60 s. Not AEAD; documented as stand-in.
@@ -155,6 +157,11 @@ Report these, not accuracy:
 - **Resource numbers**: p50/p95 latency, peak RSS, flash, sustained CPU.
 
 ## 7. Paper anchors by tier
+
+**Citation status:** every identifier in this section is UNVERIFIED. No
+network check has been performed; see [`REFERENCES.md`](./REFERENCES.md)
+for the per-ID table and verification procedure. Treat each as a design
+pointer, not a sourced fact, until it is marked VERIFIED there.
 
 **Tier 1** — 2609.33866, 2610.02357, 2608.10553 (conformal); 2509.11789
 (cost-sensitive); 2604.14154 (edge fusion with confidence propagation).

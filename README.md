@@ -44,7 +44,7 @@ production wiring; the `:localruntime` council/thought/timing path remains a
 deterministic heuristic with no trained inference. No cloud-only
 Docker/Kubernetes components or credentials are present. The runnable
 implementation today remains the Python pipeline below with heuristic fallbacks
-(baseline suite reported as 159 tests, a baseline fact, not a v2 result).
+(baseline suite currently 201 tests, observed 2026-12-07).
 Nothing is downloaded and no result is invented by default. All v2 metrics
 remain **TBD / unmeasured**; no number in this repository is a v2 measurement
 without a recorded command, environment, manifest and model checksum.
@@ -134,11 +134,8 @@ pip install numpy pyyaml pytest
 # configuration
 python -c "from config import load_config; print(load_config()['fusion'])"
 
-# full test suite (159 tests)
+# full test suite (201 tests as of 2026-12-07)
 python -m pytest tests/ -q
-
-# swarm barrier (solo stage status + suite report)
-python swarm/barrier.py
 
 # deterministic local council demo (synthetic input, no device/model)
 python3 scripts/python/local_council_demo.py --seed 0
@@ -246,11 +243,14 @@ alongside `ambient_baselines.per_modality` feature lists, scores that deviate
 from the rolling baseline are boosted and reported under
 `raw_features["ambient_boosts"]`.
 
-## Swarm process
+## Development process
 
-Eight specialists, one territory each, governed by
-[`docs/CONTRACTS.md`](./docs/CONTRACTS.md): solo stage → barrier (all eight
-`swarm/done/*.md` present, full suite green) → four roundtable rounds
-(judge, consolidate, jointly modify, re-judge) → sign-off (≥ 6/8 SHIP) →
-outside jury. Protocol: [`docs/ROUNDTABLE.md`](./docs/ROUNDTABLE.md); live
-state: [`swarm/STATE.md`](./swarm/STATE.md).
+Work proceeds in phases (P1–P10 in
+[`docs/IMPLEMENTATION_MASTER_PLAN.md`](./docs/IMPLEMENTATION_MASTER_PLAN.md));
+each task is logged, tested, verified with the commands shown and recorded in
+[`docs/PROGRESS.md`](./docs/PROGRESS.md). Every phase gate runs the full Python
+suite, `scripts/python/validate_repo.py`, and a dev-team + council review.
+
+The `swarm/` directory contained historical role-play artifacts from an earlier
+process. It is untracked and kept locally only; it is not evidence and is not
+part of the build or test path.

@@ -176,7 +176,7 @@ def test_timestamp_gap_and_subthreshold_sample_reset_streak():
     subthreshold = session2.decide(gap_scores, 1.5 * 1000)
     assert subthreshold["gate"]["gate_reason"] == "below_threshold"
     assert subthreshold["gate"]["streak_ms"] == 0.0
-    final = feed(session2, [2.0, 2.5, 3.0, 3.6] * 1000)[-1]
+    final = feed(session2, [2.0, 2.5, 3.0, 3.5, 3.6])[-1]
     assert final["alert"] is True
 
 

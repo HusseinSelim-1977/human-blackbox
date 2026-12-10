@@ -869,6 +869,483 @@ def verify_model_manifest(
 
 
 # ---------------------------------------------------------------------------
+# Combined freeze record (dataset + model assets + class taxonomy)
+# ---------------------------------------------------------------------------
+
+REPO_EVENT_TYPES: tuple[str, ...] = (
+    "FALL",
+    "SUDDEN_IMPACT",
+    "MEDICAL_DISTRESS",
+    "VERBAL_DISTRESS",
+    "PHYSICAL_ASSAULT",
+    "FIRE_OR_SMOKE",
+    "NORMAL",
+    "UNKNOWN",
+)
+PRIMARY_CLASSES: tuple[str, ...] = (
+    "fall",
+    "vehicular_crash",
+    "physical_assault",
+    "normal_daily_activity",
+)
+EVENT_MODELS_PATH = (
+    _repo_root(Path(__file__))
+    / "core"
+    / "src"
+    / "main"
+    / "kotlin"
+    / "com"
+    / "humanblackbox"
+    / "core"
+    / "EventModels.kt"
+)
+DEFAULT_TAXONOMY_PATH = _repo_root(Path(__file__)) / "config" / "taxonomy_mapping.yaml"
+FREEZE_FILE_KEYS = ("files", "assets", "artifacts")
+
+
+def repository_event_types(path: Path | None = None) -> tuple[str, ...] | None:
+    """Return EventType names in declaration order, or None if unreadable."""
+    source = path or EVENT_MODELS_PATH
+    try:
+        text = source.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    match = re.search(r"enum\s+class\s+EventType\s*\{(.*?)\}", text, re.DOTALL)
+    if match is None:
+        return None
+    body = re.sub(r"/\*.*?\*/", "", match.group(1), flags=re.DOTALL)
+    names = tuple(re.findall(r"\b([A-Z][A-Z0-9_]*)\b", body))
+    return names or None
+
+
+def _yaml_scalar(value: str) -> Any:
+    text = value.strip()
+    if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"'}:
+        return text[1:-1]
+    if text in {"null", "~", "None"}:
+        return None
+    if text.lower() in {"true", "false"}:
+        return text.lower() == "true"
+    try:
+        return int(text)
+    except ValueError:
+        return text
+
+
+def _simple_yaml(text: str) -> dict[str, Any]:
+    """Parse the flat two-level YAML used by taxonomy_mapping.yaml."""
+    data: dict[str, Any] = {}
+    section: str | None = None
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw) - len(raw.lstrip())
+        if indent == 0:
+            key, _, value = stripped.partition(":")
+            key = key.strip()
+            value = value.strip()
+            if value:
+                data[key] = _yaml_scalar(value)
+                section = None
+            else:
+                data[key] = []
+                section = key
+            continue
+        if section is None or not isinstance(data.get(section), (list, dict)):
+            continue
+        if stripped.startswith("-"):
+            item = stripped[1:].strip()
+            if isinstance(data[section], list):
+                data[section].append(_yaml_scalar(item))
+            continue
+        key, _, value = stripped.partition(":")
+        if isinstance(data[section], list):
+            data[section] = {}
+        data[section][key.strip()] = _yaml_scalar(value.strip())
+    return data
+
+
+def load_taxonomy(path: Path) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
+    """Read a taxonomy mapping without guessing; fall back to a minimal parser."""
+    violations: list[dict[str, str]] = []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        violations.append(_violation("TAXONOMY_UNREADABLE", f"{path}: {type(exc).__name__}"))
+        return None, violations
+    data: Any = None
+    try:
+        import yaml  # type: ignore[import-not-found]
+
+        data = yaml.safe_load(text)
+    except ModuleNotFoundError:
+        data = _simple_yaml(text)
+    except Exception as exc:  # malformed YAML must fail closed
+        violations.append(_violation("TAXONOMY_UNREADABLE", f"{path}: {type(exc).__name__}"))
+        return None, violations
+    if not isinstance(data, dict):
+        violations.append(_violation("TAXONOMY_UNREADABLE", f"{path}: mapping must be a YAML object"))
+        return None, violations
+    return data, violations
+
+
+def _valid_taxonomy_entry(value: Any, source: str) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return "entry must be a non-empty string"
+    token = value.strip()
+    if token == "abstain" or token in PRIMARY_CLASSES:
+        return None
+    if token.startswith("fold:"):
+        target = token[len("fold:") :]
+        if target in REPO_EVENT_TYPES and target != source:
+            return None
+        return "fold target must be a different repository class"
+    return "entry must be a primary class, 'abstain' or 'fold:<class>'"
+
+
+def validate_taxonomy(
+    data: dict[str, Any], repo_types: tuple[str, ...] | None, where: str
+) -> list[dict[str, str]]:
+    """Enforce exactly the repository class set and an explicit projection."""
+    violations: list[dict[str, str]] = []
+    if repo_types is None:
+        violations.append(_violation("EVENT_MODELS_UNREADABLE", "EventModels.kt class set cannot be read"))
+        return violations
+    primary = data.get("primary_classes")
+    if (
+        not isinstance(primary, list)
+        or len(primary) != len(PRIMARY_CLASSES)
+        or set(primary) != set(PRIMARY_CLASSES)
+    ):
+        violations.append(
+            _violation(
+                "TAXONOMY_DRIFT",
+                f"{where}: primary_classes must be exactly {list(PRIMARY_CLASSES)}",
+            )
+        )
+    source_map = data.get("source_to_primary")
+    if not isinstance(source_map, dict):
+        violations.append(_violation("TAXONOMY_DRIFT", f"{where}: source_to_primary must be a mapping"))
+        return violations
+    missing = sorted(set(repo_types) - set(source_map))
+    extra = sorted(set(source_map) - set(repo_types))
+    if missing or extra:
+        violations.append(
+            _violation(
+                "CLASS_SET_MISMATCH",
+                f"{where}: missing={missing}, unexpected={extra}",
+            )
+        )
+    for source, value in source_map.items():
+        problem = _valid_taxonomy_entry(value, source)
+        if problem is not None:
+            violations.append(
+                _violation("CLASS_MAP_INVALID_ENTRY", f"{where}: {source!r}: {problem}")
+            )
+    return violations
+
+
+def _canonical_class_map(data: dict[str, Any]) -> dict[str, Any]:
+    source_map = data.get("source_to_primary")
+    return {
+        "primary_classes": sorted(data.get("primary_classes", []) or []),
+        "source_to_primary": {
+            str(key): value for key, value in sorted((source_map or {}).items())
+        },
+    }
+
+
+def _validate_embedded_class_map(
+    declared: Any,
+    taxonomy: dict[str, Any],
+    repo_types: tuple[str, ...],
+    where: str,
+) -> list[dict[str, str]]:
+    violations: list[dict[str, str]] = []
+    if not isinstance(declared, dict):
+        return [_violation("CLASS_MAP_INVALID", f"{where}: class map must be an object")]
+    missing = sorted(set(repo_types) - set(declared))
+    extra = sorted(set(declared) - set(repo_types))
+    if missing or extra:
+        violations.append(
+            _violation("UNMAPPED_CLASS", f"{where}: unmapped={missing}, unexpected={extra}")
+        )
+    for source, value in declared.items():
+        problem = _valid_taxonomy_entry(value, source)
+        if problem is not None:
+            violations.append(
+                _violation("CLASS_MAP_INVALID_ENTRY", f"{where}: {source!r}: {problem}")
+            )
+            continue
+        frozen = (taxonomy.get("source_to_primary") or {}).get(source)
+        if frozen is not None and value != frozen:
+            violations.append(
+                _violation("CLASS_MAP_DRIFT", f"{where}: {source!r} disagrees with the frozen taxonomy")
+            )
+    return violations
+
+
+def _normalise_file_entries(manifest: dict[str, Any], violations: list[dict[str, str]]) -> dict[str, str | None]:
+    """Collect declared file paths and checksums, failing closed on omissions."""
+    entries: dict[str, str | None] = {}
+    for key in FREEZE_FILE_KEYS:
+        raw = manifest.get(key)
+        if raw is None:
+            continue
+        if isinstance(raw, dict):
+            for path, checksum in raw.items():
+                if isinstance(path, str):
+                    entries[path] = _normalise_sha256(checksum)
+        elif isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, str):
+                    entries.setdefault(item, None)
+                elif isinstance(item, dict) and isinstance(item.get("path"), str):
+                    path = item["path"]
+                    entries[path] = _normalise_sha256(
+                        item.get("sha256", item.get("checksum_sha256", item.get("checksum")))
+                    )
+    top = manifest.get("checksums")
+    if isinstance(top, dict):
+        for path, checksum in top.items():
+            if isinstance(path, str):
+                entries[path] = _normalise_sha256(checksum)
+    for path, checksum in entries.items():
+        if checksum is None:
+            violations.append(_violation("CHECKSUM_MISSING", f"file {path!r} has no declared SHA-256"))
+    return entries
+
+
+def _resolve_referenced(path_value: str, roots: list[Path]) -> Path:
+    candidate = Path(path_value)
+    if candidate.is_absolute():
+        return candidate
+    for root in roots:
+        resolved = root / candidate
+        if resolved.is_file():
+            return resolved.resolve()
+    return (roots[0] / candidate).resolve()
+
+
+def _load_tensorflow() -> Any:
+    import tensorflow  # type: ignore[import-not-found]
+
+    return tensorflow
+
+
+def _dtype_of(value: Any) -> str:
+    try:
+        import numpy as np
+
+        return np.dtype(value).name.upper()
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def tflite_section(files: list[tuple[str, Path]], loader: Any = None) -> dict[str, Any]:
+    """Report real TFLite tensor dtypes, or an explicit UNMEASURED status."""
+    try:
+        tensorflow = (loader or _load_tensorflow)()
+    except (ImportError, ModuleNotFoundError):
+        return {"status": "UNMEASURED", "reason": "tensorflow not installed", "assets": {}}
+    except Exception as exc:  # an unimportable runtime is still unmeasured
+        return {
+            "status": "UNMEASURED",
+            "reason": f"tensorflow import failed ({type(exc).__name__})",
+            "assets": {},
+        }
+    tflite_files = [(name, path) for name, path in files if path.suffix.lower() == ".tflite"]
+    if not tflite_files:
+        return {"status": "MEASURED", "reason": "no .tflite asset declared", "assets": {}}
+    assets: dict[str, Any] = {}
+    for name, path in tflite_files:
+        try:
+            interpreter = tensorflow.lite.Interpreter(model_path=str(path))
+            interpreter.allocate_tensors()
+            inputs = [
+                _dtype_of(detail["dtype"]) for detail in interpreter.get_input_details()
+            ]
+            outputs = [
+                _dtype_of(detail["dtype"]) for detail in interpreter.get_output_details()
+            ]
+            assets[name] = {"status": "MEASURED", "inputs": inputs, "outputs": outputs}
+        except Exception as exc:
+            assets[name] = {
+                "status": "UNMEASURED",
+                "reason": f"tensor dtypes unreadable ({type(exc).__name__})",
+            }
+    overall = "MEASURED" if all(item["status"] == "MEASURED" for item in assets.values()) else "PARTIAL"
+    return {"status": overall, "reason": None, "assets": assets}
+
+
+def _git_sha(root: Path) -> dict[str, Any]:
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {"sha": None, "status": "unavailable"}
+    sha = completed.stdout.strip()
+    if completed.returncode == 0 and sha:
+        return {"sha": sha, "status": "resolved"}
+    return {"sha": None, "status": "unavailable"}
+
+
+def _declared_split_hash(split: Any) -> str | None:
+    if isinstance(split, dict):
+        for key in ("sha256", "checksum_sha256", "checksum"):
+            checksum = _normalise_sha256(split.get(key))
+            if checksum is not None:
+                return checksum
+    return None
+
+
+def build_freeze_record(
+    manifest_path: Path,
+    assets_dir: Path,
+    class_map_path: Path | None = None,
+    git_root: Path | None = None,
+) -> dict[str, Any]:
+    """Verify hashes, subject disjointness and taxonomy; return a freeze record."""
+    violations: list[dict[str, str]] = []
+    manifest_root = manifest_path.resolve().parent
+    asset_root = assets_dir.resolve()
+    manifest = _read_json(manifest_path, "freeze manifest", violations)
+
+    taxonomy_path = class_map_path
+    if taxonomy_path is None and isinstance(manifest, dict) and isinstance(manifest.get("class_map_path"), str):
+        taxonomy_path = _resolve(manifest_root, manifest["class_map_path"])
+    if taxonomy_path is None:
+        taxonomy_path = DEFAULT_TAXONOMY_PATH
+    taxonomy, taxonomy_violations = load_taxonomy(taxonomy_path)
+    violations.extend(taxonomy_violations)
+    repo_types = repository_event_types()
+    if taxonomy is not None:
+        violations.extend(validate_taxonomy(taxonomy, repo_types, "taxonomy"))
+
+    record: dict[str, Any] = {
+        "schema_version": 1,
+        "created_utc": datetime.now(timezone.utc).isoformat(),
+        "status": "fail",
+        "manifest": {
+            "path": str(manifest_path),
+            "sha256": _sha256_file(manifest_path) if manifest_path.is_file() else None,
+        },
+        "git": _git_sha((git_root or _repo_root(Path(__file__))).resolve()),
+        "files": {},
+        "split_manifest_hashes": {},
+        "subject_disjointness": {"status": "unavailable", "offending_subjects": {}},
+        "class_map": {
+            "path": str(taxonomy_path),
+            "sha256": _sha256_file(taxonomy_path) if taxonomy_path.is_file() else None,
+            "canonical_sha256": None,
+            "source_classes": list(repo_types or []),
+            "primary_classes": [],
+        },
+        "tflite": {"status": "UNMEASURED", "reason": "tensorflow not installed", "assets": {}},
+        "violations": violations,
+    }
+    if taxonomy is not None:
+        record["class_map"]["canonical_sha256"] = _sha256_bytes(
+            _canonical(_canonical_class_map(taxonomy))
+        )
+        record["class_map"]["primary_classes"] = list(taxonomy.get("primary_classes") or [])
+    if manifest is None:
+        return record
+
+    if isinstance(manifest.get("class_map"), dict) and repo_types is not None:
+        violations.extend(
+            _validate_embedded_class_map(manifest["class_map"], taxonomy or {}, repo_types, "manifest")
+        )
+
+    entries = _normalise_file_entries(manifest, violations)
+    verified_files: list[tuple[str, Path]] = []
+    for relative, declared in entries.items():
+        path = _resolve_referenced(relative, [asset_root, manifest_root])
+        info: dict[str, Any] = {
+            "sha256": None,
+            "declared_sha256": declared,
+            "status": "unverified",
+        }
+        if not path.is_file():
+            violations.append(_violation("ASSET_MISSING", f"file {relative!r} is not present"))
+            record["files"][relative] = info
+            continue
+        computed = _sha256_file(path)
+        info["sha256"] = computed
+        if declared is not None and declared != computed:
+            info["status"] = "mismatch"
+            violations.append(
+                _violation("ASSET_HASH_MISMATCH", f"file {relative!r} SHA-256 does not match the manifest")
+            )
+        elif declared is not None:
+            info["status"] = "match"
+        record["files"][relative] = info
+        verified_files.append((relative, path))
+
+    splits = manifest.get("splits")
+    if not isinstance(splits, dict) or any(name not in splits for name in ("train", "val", "test")):
+        violations.append(_violation("SPLITS_INVALID", "manifest must declare train, val and test splits"))
+    else:
+        owner: dict[str, str] = {}
+        offending: dict[str, list[str]] = {}
+        missing_subject = False
+        for name in ("train", "val", "test"):
+            split = splits[name]
+            records, hash_info = _split_data(split, manifest_root, name, violations)
+            record["split_manifest_hashes"][name] = hash_info
+            declared_split = _declared_split_hash(split)
+            if declared_split is not None and hash_info.get("sha256") != declared_split:
+                violations.append(
+                    _violation("SPLIT_HASH_MISMATCH", f"{name}: declared split hash does not match")
+                )
+            for entry in records:
+                subject = _subject_of(entry)
+                if subject is None:
+                    missing_subject = True
+                    continue
+                if subject in owner and owner[subject] != name:
+                    offending.setdefault(subject, [owner[subject]]).append(name)
+                    if name not in offending[subject]:
+                        offending[subject].append(name)
+                else:
+                    owner.setdefault(subject, name)
+        if missing_subject:
+            violations.append(_violation("SUBJECT_MISSING", "a record has no subject identifier"))
+        if offending:
+            detail = ", ".join(
+                f"{subject} ({'/'.join(sorted(set(names)))})" for subject, names in sorted(offending.items())
+            )
+            violations.append(_violation("SUBJECT_OVERLAP", f"subjects span multiple splits: {detail}"))
+            record["subject_disjointness"] = {
+                "status": "fail",
+                "offending_subjects": {
+                    subject: sorted(set(names)) for subject, names in sorted(offending.items())
+                },
+            }
+        else:
+            record["subject_disjointness"] = {"status": "pass", "offending_subjects": {}}
+
+    record["tflite"] = tflite_section(verified_files)
+    record["status"] = "fail" if violations else "pass"
+    return record
+
+
+def write_freeze_record(record: dict[str, Any], out_path: Path) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(
+        json.dumps(record, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+# ---------------------------------------------------------------------------
 # Freeze report
 # ---------------------------------------------------------------------------
 
@@ -966,9 +1443,48 @@ def main() -> int:
     parser.add_argument("--require-int8", action="store_true", help="fail if INT8 cannot be confirmed from real tensor dtypes")
     parser.add_argument("--git-root", type=Path, help="repository root for git SHA (default: derived from this script)")
     parser.add_argument("--output", type=Path, default=Path("freeze_report.json"), help="freeze report path")
+    parser.add_argument("--manifest", type=Path, help="combined freeze manifest (files, splits, class map)")
+    parser.add_argument("--assets", type=Path, help="directory containing manifest-referenced assets")
+    parser.add_argument("--out", type=Path, help="canonical JSON freeze record to write")
+    parser.add_argument("--class-map", type=Path, help="taxonomy mapping (default: config/taxonomy_mapping.yaml)")
     args = parser.parse_args()
+
+    if args.manifest is not None:
+        if args.assets is None or args.out is None:
+            parser.error("--manifest requires --assets and --out")
+        record = build_freeze_record(
+            args.manifest,
+            args.assets,
+            class_map_path=args.class_map,
+            git_root=args.git_root,
+        )
+        try:
+            write_freeze_record(record, args.out)
+        except OSError as exc:
+            print(f"FAIL: cannot write freeze record: {type(exc).__name__}")
+            return 1
+        print(f"{record['status'].upper()}: freeze record written to {args.out}")
+        print(
+            f"git_sha={record['git']['sha'] or 'unavailable'} "
+            f"files={len(record['files'])} "
+            f"tflite={record['tflite']['status']} "
+            f"violations={len(record['violations'])}"
+        )
+        if record["subject_disjointness"]["offending_subjects"]:
+            print(
+                "offending subjects: "
+                + ", ".join(sorted(record["subject_disjointness"]["offending_subjects"]))
+            )
+        if record["violations"]:
+            print(
+                "violation codes: "
+                + ", ".join(sorted({item["code"] for item in record["violations"]}))
+            )
+            return 1
+        return 0
+
     if args.dataset_manifest is None and args.model_manifest is None:
-        parser.error("provide --dataset-manifest and/or --model-manifest")
+        parser.error("provide --manifest, or --dataset-manifest and/or --model-manifest")
 
     report = build_freeze_report(
         dataset_manifest=args.dataset_manifest,

@@ -1,6 +1,7 @@
 package com.humanblackbox.data
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
@@ -8,6 +9,7 @@ import android.security.keystore.KeyProperties
 import androidx.security.crypto.MasterKey
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -15,6 +17,48 @@ import java.security.spec.ECGenParameterSpec
 
 /** Reported Keystore protection level. The numeric Android values are mapped only at the boundary. */
 enum class KeyCustodySecurityLevel { UNKNOWN, SOFTWARE, TRUSTED_ENVIRONMENT, STRONGBOX }
+
+/**
+ * Explicit record of *why* custody is not fully StrongBox-backed.
+ *
+ * A missing StrongBox is never reported as a silent pass: the verdict stays [allowed] = false
+ * under the strict policy and this enum says which documented fallback applied. [NONE] is the
+ * only value that means "no fallback was needed".
+ */
+enum class KeyCustodyFallback {
+    NONE,
+    /** The device or API level cannot supply StrongBox; custody is downgraded, never promoted. */
+    STRONGBOX_UNAVAILABLE,
+    /** Keystore returned no attestation chain; custody fails closed. */
+    ATTESTATION_UNAVAILABLE,
+    /** Alias missing or its [KeyInfo] could not be read; custody fails closed. */
+    KEY_UNREADABLE,
+}
+
+/**
+ * Maps a Keystore security-level code to the app verdict. Pure and API-version aware so it can
+ * be unit-tested on the JVM. `getSecurityLevel()` only exists from API 31; below that the
+ * hardware-backed flag is the best available signal and StrongBox can never be inferred.
+ */
+fun classifySecurityLevel(
+    securityLevelCode: Int,
+    isInsideSecureHardware: Boolean,
+    sdkInt: Int,
+): KeyCustodySecurityLevel {
+    if (sdkInt < Build.VERSION_CODES.S) {
+        return if (isInsideSecureHardware) {
+            KeyCustodySecurityLevel.TRUSTED_ENVIRONMENT
+        } else {
+            KeyCustodySecurityLevel.UNKNOWN
+        }
+    }
+    return when (securityLevelCode) {
+        KeyProperties.SECURITY_LEVEL_STRONGBOX -> KeyCustodySecurityLevel.STRONGBOX
+        KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> KeyCustodySecurityLevel.TRUSTED_ENVIRONMENT
+        KeyProperties.SECURITY_LEVEL_SOFTWARE -> KeyCustodySecurityLevel.SOFTWARE
+        else -> KeyCustodySecurityLevel.UNKNOWN
+    }
+}
 
 /**
  * Explicit, auditable custody policy. Strict is the default: a StrongBox report is required
@@ -57,7 +101,8 @@ data class KeyCustodyPolicy(
 /**
  * Pure, testable custody verdict. No key material, path or plaintext is included.
  * [attestationChainPresent] records only that a chain was returned by Keystore; it is not a
- * claim that attestation was remotely verified.
+ * claim that attestation was remotely verified. [fallback] makes a downgrade from StrongBox
+ * explicit instead of an unexplained rejection.
  */
 data class KeyCustodyStatus(
     val policy: KeyCustodyPolicy,
@@ -66,6 +111,7 @@ data class KeyCustodyStatus(
     val attestationChainPresent: Boolean,
     val allowed: Boolean,
     val reason: String,
+    val fallback: KeyCustodyFallback = KeyCustodyFallback.NONE,
 )
 
 fun evaluateKeyCustody(
@@ -73,6 +119,7 @@ fun evaluateKeyCustody(
     reportedSecurityLevel: KeyCustodySecurityLevel,
     attestationChainPresent: Boolean,
     policy: KeyCustodyPolicy = KeyCustodyPolicy.STRICT,
+    strongBoxAvailable: Boolean = true,
 ): KeyCustodyStatus {
     val order = listOf(
         KeyCustodySecurityLevel.UNKNOWN,
@@ -82,21 +129,42 @@ fun evaluateKeyCustody(
     )
     val sufficient = order.indexOf(reportedSecurityLevel) >= order.indexOf(policy.minimumSecurityLevel)
     val allowed = strongBoxRequested &&
+        (!policy.requireStrongBox || strongBoxAvailable) &&
         (!policy.requireStrongBox || reportedSecurityLevel == KeyCustodySecurityLevel.STRONGBOX) &&
         (policy.allowSoftwareFallback || reportedSecurityLevel != KeyCustodySecurityLevel.SOFTWARE) &&
         sufficient &&
         attestationChainPresent
+    val fallback = when {
+        reportedSecurityLevel == KeyCustodySecurityLevel.UNKNOWN -> KeyCustodyFallback.KEY_UNREADABLE
+        !strongBoxAvailable && policy.requireStrongBox -> KeyCustodyFallback.STRONGBOX_UNAVAILABLE
+        !attestationChainPresent -> KeyCustodyFallback.ATTESTATION_UNAVAILABLE
+        strongBoxRequested && reportedSecurityLevel != KeyCustodySecurityLevel.STRONGBOX ->
+            KeyCustodyFallback.STRONGBOX_UNAVAILABLE
+        else -> KeyCustodyFallback.NONE
+    }
     val reason = when {
         !strongBoxRequested -> "StrongBox was not requested for the key"
         reportedSecurityLevel == KeyCustodySecurityLevel.SOFTWARE && !policy.allowSoftwareFallback ->
             "Software-backed key rejected by custody policy"
-        !sufficient -> "Key security level ${reportedSecurityLevel.name} below ${policy.minimumSecurityLevel.name}"
+        reportedSecurityLevel == KeyCustodySecurityLevel.UNKNOWN ->
+            "Key security level UNKNOWN; StrongBox custody cannot be proven, fail closed"
+        !strongBoxAvailable && policy.requireStrongBox ->
+            "StrongBox unavailable on this device; explicit STRONGBOX_UNAVAILABLE fallback, fail closed"
         policy.requireStrongBox && reportedSecurityLevel != KeyCustodySecurityLevel.STRONGBOX ->
-            "Key is not StrongBox-backed"
+            "Key is not StrongBox-backed; explicit ${fallback.name} fallback, not a silent pass"
+        !sufficient -> "Key security level ${reportedSecurityLevel.name} below ${policy.minimumSecurityLevel.name}"
         !attestationChainPresent -> "Attestation chain missing; fail closed"
         else -> "Custody policy satisfied"
     }
-    return KeyCustodyStatus(policy, strongBoxRequested, reportedSecurityLevel, attestationChainPresent, allowed, reason)
+    return KeyCustodyStatus(
+        policy = policy,
+        strongBoxRequested = strongBoxRequested,
+        reportedSecurityLevel = reportedSecurityLevel,
+        attestationChainPresent = attestationChainPresent,
+        allowed = allowed,
+        reason = reason,
+        fallback = fallback,
+    )
 }
 
 /** Thrown instead of silently creating a software key when custody cannot be established. */
@@ -143,13 +211,13 @@ class KeyRotationManager(
     fun keyCustodyStatus(): KeyCustodyStatus = runCatching {
         val chainPresent = ensureAttestationKey()
         val alias = aliasFor(currentVersion())
-        val level = (keyStore.getKey(alias, null) as? KeyInfo)?.let(::securityLevelOf)
-            ?: KeyCustodySecurityLevel.UNKNOWN
+        val level = reportedSecurityLevel(alias)
         evaluateKeyCustody(
             strongBoxRequested = true,
             reportedSecurityLevel = level,
             attestationChainPresent = chainPresent,
             policy = custodyPolicy(),
+            strongBoxAvailable = strongBoxAvailable(),
         )
     }.getOrElse {
         KeyCustodyStatus(
@@ -159,18 +227,39 @@ class KeyRotationManager(
             attestationChainPresent = false,
             allowed = false,
             reason = "StrongBox custody could not be established; fail closed",
+            fallback = if (strongBoxAvailable()) {
+                KeyCustodyFallback.ATTESTATION_UNAVAILABLE
+            } else {
+                KeyCustodyFallback.STRONGBOX_UNAVAILABLE
+            },
         )
     }
 
-    private fun securityLevelOf(info: KeyInfo): KeyCustodySecurityLevel {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return KeyCustodySecurityLevel.UNKNOWN
-        return when (info.securityLevel) {
-            KeyProperties.SECURITY_LEVEL_STRONGBOX -> KeyCustodySecurityLevel.STRONGBOX
-            KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT -> KeyCustodySecurityLevel.TRUSTED_ENVIRONMENT
-            KeyProperties.SECURITY_LEVEL_SOFTWARE -> KeyCustodySecurityLevel.SOFTWARE
-            else -> KeyCustodySecurityLevel.UNKNOWN
+    /**
+     * Reads the real key entry and asks KeyFactory for its [KeyInfo].
+     *
+     * The previous implementation cast the result of `KeyStore.getKey(...)` to `KeyInfo`,
+     * which is never an instance of that type (it is a Key), so the cast always yielded null
+     * and every key was reported UNKNOWN. `getKey` returns the key; `KeyInfo` must be obtained
+     * through `KeyFactory.getKeySpec`. AES master keys have no certificate, while EC keys can
+     * be inspected via `getCertificate(alias).publicKey`, so this path handles both.
+     */
+    private fun reportedSecurityLevel(alias: String): KeyCustodySecurityLevel {
+        val key = runCatching { keyStore.getKey(alias, null) }.getOrNull()
+            ?: return KeyCustodySecurityLevel.UNKNOWN
+        val info = runCatching {
+            KeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE).getKeySpec(key, KeyInfo::class.java)
+        }.getOrNull() ?: return KeyCustodySecurityLevel.UNKNOWN
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return classifySecurityLevel(info.securityLevel, info.isInsideSecureHardware, Build.VERSION.SDK_INT)
         }
+        // getSecurityLevel() does not exist before API 31 and must not be called there.
+        return classifySecurityLevel(-1, info.isInsideSecureHardware, Build.VERSION.SDK_INT)
     }
+
+    /** True only when the platform advertises StrongBox (API 28+ feature; minSdk is 29). */
+    private fun strongBoxAvailable(): Boolean =
+        appContext.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
 
     /** Requests a StrongBox P-256 signing key with an attestation challenge; no key material leaves Keystore. */
     private fun ensureAttestationKey(): Boolean {
@@ -211,6 +300,7 @@ class KeyRotationManager(
                     attestationChainPresent = false,
                     allowed = false,
                     reason = "StrongBox AES key unavailable; fail closed",
+                    fallback = KeyCustodyFallback.STRONGBOX_UNAVAILABLE,
                 ),
             )
         }

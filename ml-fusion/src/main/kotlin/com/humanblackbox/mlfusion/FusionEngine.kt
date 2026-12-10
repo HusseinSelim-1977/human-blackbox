@@ -76,11 +76,16 @@ class FusionEngine(
         }.toMap()
 
         // Hysteresis prevents threshold flapping during the check-in window.
-        if (emergency >= emergencyThreshold) {
-            consecutiveHigh++; consecutiveLow = 0
-        } else if (emergency <= cancelThreshold) {
-            consecutiveLow++; consecutiveHigh = 0
-        }
+        // D2: a sample in the middle band must reset BOTH run lengths, otherwise
+        // high/mid/high would count as consecutive highs.
+        val next = nextHysteresis(
+            HysteresisState(consecutiveHigh, consecutiveLow),
+            emergency,
+            emergencyThreshold,
+            cancelThreshold,
+        )
+        consecutiveHigh = next.high
+        consecutiveLow = next.low
         val confirmed = consecutiveHigh >= hysteresisTicks
         val cancelled = consecutiveLow >= hysteresisTicks
         val event = if (confirmed) typeProbs.maxByOrNull { it.probability }?.label ?: EventType.UNKNOWN
@@ -125,6 +130,28 @@ class FusionEngine(
     fun reset() {
         consecutiveHigh = 0; consecutiveLow = 0
     }
+
+/** Immutable hysteresis counters, exposed for unit tests without a TFLite interpreter. */
+internal data class HysteresisState(val high: Int, val low: Int)
+
+/**
+ * Advances the run lengths for one sample.
+ *
+ * A sample at or above [highThreshold] extends the high run and clears the low
+ * run; a sample at or below [cancelThreshold] does the opposite; any sample in
+ * the middle band clears both. Clearing both bands is defect D2's fix: without
+ * it, non-consecutive high samples could confirm an event.
+ */
+internal fun nextHysteresis(
+    state: HysteresisState,
+    emergency: Float,
+    highThreshold: Float,
+    cancelThreshold: Float,
+): HysteresisState = when {
+    emergency >= highThreshold -> HysteresisState(state.high + 1, 0)
+    emergency <= cancelThreshold -> HysteresisState(0, state.low + 1)
+    else -> HysteresisState(0, 0)
+}
 
     companion object {
         const val HISTORY_TICKS = 8

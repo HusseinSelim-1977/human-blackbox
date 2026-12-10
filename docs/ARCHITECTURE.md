@@ -70,10 +70,11 @@ Key boundaries:
   metadata only. Evidence upload is a separate, consent-gated capability.
 - **No automatic emergency call exists.** Any such integration needs explicit
   configuration, user confirmation and legal review.
-- Known gaps blocking this wiring: fusion declares `[1,8,27]` but writes 33
-  values per tick in `FusionEngine.decide`; capture currently supplies no gyro
-  (motion input needs nine features); `:cloud` has no Firebase Auth dependency;
-  the SOS button callback is unimplemented. See
+- `FusionEngine.decide` writes exactly 27 values per tick (3 × (7 classes +
+  unknown) + 3 metadata), matching its declared `[1,8,27]` input; motion capture
+  pairs accelerometer and gyroscope at 100 Hz (`SensorPipeline.kt`), so all nine
+  per-step features are available. Remaining gaps: `:cloud` has no Firebase Auth
+  dependency and no trained model bundles ship with the repo. See
   [`MODEL_CARDS.md`](./MODEL_CARDS.md) and
   [`PHASED_PLAN.md`](./PHASED_PLAN.md).
 
@@ -131,8 +132,8 @@ runtime.
    `None`; each returns a `ModalityScore`.
 3. Each `(chunk, score)` pair is appended to the `RollingBuffer`.
 4. `FusionStrategy.decide()` combines all scores from this round using the
-   configured weights (AUDIO 0.40, MOTION 0.35, VISION 0.25), the fusion
-   threshold (0.55), the confidence gate (`min_confidence` 0.30) and the
+   configured weights (AUDIO 0.35, MOTION 0.40, VISION 0.25), the fusion
+   threshold (0.65), the confidence gate (`min_confidence` 0.30) and the
    two-modality requirement.
    It also computes temporal coherence and event start/end spans. When runtime
    `ambient_mean`/`ambient_std` statistics are supplied with

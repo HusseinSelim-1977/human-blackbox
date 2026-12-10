@@ -82,14 +82,14 @@ class VisionClassifier(
             else raw.getOrElse(i / 3 * 3 + i % 3) { 0f }
             smoothed[i] = SMOOTHING * smoothed[i] + (1 - SMOOTHING) * value
         }
-        val out = FloatArray(KEYPOINTS * 2 + 6)
         // Repack xy pairs (drop confidence) then append transition deltas.
+        val deltas = listOf(0, 5, 6, 7, 11, 12) // head, shoulders, elbows, hips
+        val out = FloatArray(KEYPOINTS * 2 + 2 * deltas.size)
         var cursor = 0
         for (k in 0 until KEYPOINTS) {
             out[cursor++] = smoothed[k * 3]
             out[cursor++] = smoothed[k * 3 + 1]
         }
-        val deltas = listOf(0, 5, 6, 7, 11, 12) // head, shoulders, wrists, hips
         deltas.forEach { k ->
             out[cursor++] = abs(smoothed[k * 3] - previous.getOrElse(k * 3) { smoothed[k * 3] })
             out[cursor++] = abs(smoothed[k * 3 + 1] - previous.getOrElse(k * 3 + 1) { smoothed[k * 3 + 1] })

@@ -1,18 +1,7 @@
 # Default configuration for Human BlackBox Edge AI Emergency Detection System
 
-# Model assumptions
+# Model version of this configuration schema bundle
 model_version: "1.0.0"
-assumed_model_size: "8B"
-assumed_edge_compute: "NVIDIA Jetson Nano"
-assumed_latency_ms: "50ms"
-assumed_power_watts: "5W"
-
-# Sensor assumptions
-sensor_types:
-  temperature: "thermistor"
-  pressure: "barometer"
-  motion: "accelerometer"
-  audio: "microphone"
 
 # Emergency detection thresholds (system-level, documented in docs/ASSUMPTIONS.md)
 emergency_thresholds:
@@ -69,10 +58,10 @@ detectors:
 fusion:
   mode: "adaptive"  # "simple", "adaptive", "dominant", or "gated"
   weights:
-    AUDIO: 0.40
-    MOTION: 0.35
+    AUDIO: 0.35
+    MOTION: 0.40
     VISION: 0.25
-  threshold: 0.55  # fusion threshold
+  threshold: 0.65  # fusion threshold (matches modules.fusion.DEFAULT_THRESHOLD)
   min_confidence: 0.30
   require_two_modalities: true
   # Temporal coherence: motion should precede audio by this window
@@ -89,6 +78,7 @@ fusion:
     ema_alpha: 1.0               # EMA smoothing, must be in (0, 1]
     confirmation_ms: 1500        # Delta_t: continuous above-threshold duration
     max_gap_ms: 500              # larger timestamp gaps reset the streak
+    persistence_v1: false        # Stage-2 persistence gating, default OFF; enabling it changes alert timing.
   stage2:
     tau_pre_min: 0.18            # minimum motion-before-audio precedence
     lux_min: 5.0
@@ -134,17 +124,6 @@ ambient_baselines:
         - "brightness"
         - "edge_density"
         - "red_dominance"
-
-# Context tags: metadata describing environmental conditions
-# Injected into ModalityScore.raw_features as "context_tags"
-context_tags:
-  enabled: true
-  sources:
-    - "ambient_light"    # day/night from LDR or separate light sensor
-    - "proximity"        # indoor/outdoor from IR or distance sensor
-    - "time_of_day"      # morning/afternoon/night from system clock
-    - "weather"          # rain/cloudy from barometer or external API
-  resolution_sec: 30     # how often context tags are updated
 
 # Alert behaviour
 alert:

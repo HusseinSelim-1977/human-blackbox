@@ -13,3 +13,10 @@ modules/models/
 # Local env
 .venv/
 .env
+
+# Build caches and local state (never committed)
+.gradle/
+.history/
+session/
+swarm/
+local.properties

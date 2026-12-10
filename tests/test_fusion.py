@@ -212,8 +212,10 @@ def test_uses_repository_default_config():
     ]
     result = FusionStrategy(config).decide(scores, config)
     assert result.decision == EMERGENCY
-    assert result.raw_features["threshold"] == pytest.approx(0.55)
-    assert result.raw_features["weights_used"][AUDIO] == pytest.approx(0.40 / 0.75)
+    # D6: YAML now mirrors modules.fusion defaults (threshold 0.65,
+    # AUDIO 0.35 / MOTION 0.40 / VISION 0.25).
+    assert result.raw_features["threshold"] == pytest.approx(0.65)
+    assert result.raw_features["weights_used"][AUDIO] == pytest.approx(0.35 / 0.75)
 
 
 def high_scores_with_vision():

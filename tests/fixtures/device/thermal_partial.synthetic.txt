@@ -1,0 +1,6 @@
+# synthetic thermalservice dump format sample (partial/no readings, not measured device data)
+IsStatusOverride: false
+Thermal Status: 0
+Current temperatures from HAL:
+	(no temperature sensors reported)
+HAL Ready: true

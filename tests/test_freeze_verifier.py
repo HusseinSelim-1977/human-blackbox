@@ -200,6 +200,163 @@ def test_freeze_report_passes_with_synthetic_manifests(tmp_path: Path, monkeypat
     assert all(asset["hash_status"] == "match" for asset in report["models"][0]["assets"])
 
 
+FREEZE_CLI = ROOT / "scripts" / "python" / "freeze_verifier.py"
+TAXONOMY = ROOT / "config" / "taxonomy_mapping.yaml"
+
+
+def _freeze_fixture(
+    tmp_path: Path, *, corrupt: bool = False, missing: bool = False, overlap: bool = False
+) -> tuple[Path, Path]:
+    assets = tmp_path / "assets"
+    (assets / "models").mkdir(parents=True, exist_ok=True)
+    model = assets / "models" / "audio.tflite"
+    model.write_bytes(b"synthetic not-a-real-tflite payload\n")
+    digest = hashlib.sha256(model.read_bytes()).hexdigest()
+    if corrupt:
+        digest = "0" * 64
+    files = [{"path": "models/audio.tflite", "sha256": digest}]
+    if missing:
+        files.append({"path": "models/motion.tflite", "sha256": hashlib.sha256(b"absent").hexdigest()})
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    splits = {
+        "train": [{"subject_id": "s1", "label": "FALL"}, {"subject_id": "s2", "label": "NORMAL"}],
+        "val": [{"subject_id": "v1", "label": "SUDDEN_IMPACT"}],
+        "test": [{"subject_id": "t1", "label": "PHYSICAL_ASSAULT"}],
+    }
+    if overlap:
+        splits["test"][0] = {"subject_id": "s1", "label": "PHYSICAL_ASSAULT"}
+    declarations = {}
+    for name, records in splits.items():
+        split_file = data_dir / f"{name}.jsonl"
+        split_file.write_text(
+            "\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8"
+        )
+        declarations[name] = {"path": f"data/{name}.jsonl"}
+
+    manifest = {
+        "license": "cc0-1.0",
+        "provenance": {"source": "synthetic freeze fixture only"},
+        "files": files,
+        "splits": declarations,
+    }
+    path = tmp_path / "freeze_manifest.json"
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    return path, assets
+
+
+def _run_freeze(
+    manifest: Path, assets: Path, out: Path, class_map: Path | None = None
+) -> subprocess.CompletedProcess:
+    command = [
+        sys.executable,
+        str(FREEZE_CLI),
+        "--manifest",
+        str(manifest),
+        "--assets",
+        str(assets),
+        "--out",
+        str(out),
+    ]
+    if class_map is not None:
+        command.extend(["--class-map", str(class_map)])
+    return subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
+
+
+def test_freeze_valid_record_exits_zero(tmp_path: Path):
+    manifest, assets = _freeze_fixture(tmp_path)
+    out = tmp_path / "freeze_record.json"
+    completed = _run_freeze(manifest, assets, out)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    record = json.loads(out.read_text(encoding="utf-8"))
+    assert record["status"] == "pass", record["violations"]
+    assert record["created_utc"].endswith("+00:00")
+    assert record["git"]["status"] in {"resolved", "unavailable"}
+    assert record["files"]["models/audio.tflite"]["status"] == "match"
+    assert record["files"]["models/audio.tflite"]["sha256"] == hashlib.sha256(
+        (assets / "models" / "audio.tflite").read_bytes()
+    ).hexdigest()
+    assert set(record["split_manifest_hashes"]) == {"train", "val", "test"}
+    assert all(
+        len(entry["sha256"]) == 64 for entry in record["split_manifest_hashes"].values()
+    )
+    assert len(record["class_map"]["canonical_sha256"]) == 64
+    assert "UNKNOWN" in record["class_map"]["source_classes"]
+    assert set(record["class_map"]["primary_classes"]) == {
+        "fall",
+        "vehicular_crash",
+        "physical_assault",
+        "normal_daily_activity",
+    }
+    assert record["tflite"]["status"] in {"UNMEASURED", "MEASURED", "PARTIAL"}
+
+
+def test_freeze_hash_mismatch_exits_nonzero(tmp_path: Path):
+    manifest, assets = _freeze_fixture(tmp_path, corrupt=True)
+    out = tmp_path / "freeze_record.json"
+    completed = _run_freeze(manifest, assets, out)
+    assert completed.returncode == 1
+    record = json.loads(out.read_text(encoding="utf-8"))
+    assert record["status"] == "fail"
+    assert "ASSET_HASH_MISMATCH" in {item["code"] for item in record["violations"]}
+    assert record["files"]["models/audio.tflite"]["status"] == "mismatch"
+
+
+def test_freeze_missing_asset_exits_nonzero(tmp_path: Path):
+    manifest, assets = _freeze_fixture(tmp_path, missing=True)
+    out = tmp_path / "freeze_record.json"
+    completed = _run_freeze(manifest, assets, out)
+    assert completed.returncode == 1
+    record = json.loads(out.read_text(encoding="utf-8"))
+    assert "ASSET_MISSING" in {item["code"] for item in record["violations"]}
+
+
+def test_freeze_subject_overlap_reports_offending_ids(tmp_path: Path):
+    manifest, assets = _freeze_fixture(tmp_path, overlap=True)
+    out = tmp_path / "freeze_record.json"
+    completed = _run_freeze(manifest, assets, out)
+    assert completed.returncode == 1
+    record = json.loads(out.read_text(encoding="utf-8"))
+    assert "SUBJECT_OVERLAP" in {item["code"] for item in record["violations"]}
+    assert record["subject_disjointness"]["offending_subjects"] == {"s1": ["test", "train"]}
+    assert "s1" in completed.stdout
+
+
+def test_freeze_unmapped_class_exits_nonzero(tmp_path: Path):
+    manifest, assets = _freeze_fixture(tmp_path)
+    taxonomy = tmp_path / "taxonomy_mapping.yaml"
+    taxonomy.write_text(
+        TAXONOMY.read_text(encoding="utf-8").replace("  FIRE_OR_SMOKE: abstain\n", ""),
+        encoding="utf-8",
+    )
+    out = tmp_path / "freeze_record.json"
+    completed = _run_freeze(manifest, assets, out, class_map=taxonomy)
+    assert completed.returncode == 1
+    record = json.loads(out.read_text(encoding="utf-8"))
+    assert "CLASS_SET_MISMATCH" in {item["code"] for item in record["violations"]}
+    missing_entries = [
+        item for item in record["violations"] if "FIRE_OR_SMOKE" in item["detail"]
+    ]
+    assert missing_entries
+
+
+def test_freeze_tensorflow_absent_is_unmeasured(tmp_path: Path, monkeypatch):
+    manifest, assets = _freeze_fixture(tmp_path)
+
+    def unavailable():
+        raise ModuleNotFoundError("tensorflow")
+
+    monkeypatch.setattr(fv, "_load_tensorflow", unavailable)
+    record = fv.build_freeze_record(manifest, assets, class_map_path=TAXONOMY)
+    assert record["status"] == "pass", record["violations"]
+    assert record["tflite"] == {
+        "status": "UNMEASURED",
+        "reason": "tensorflow not installed",
+        "assets": {},
+    }
+
+
 def test_cli_writes_report_and_exits_nonzero_on_violation(tmp_path: Path):
     dataset = _dataset(tmp_path, overlap=True)
     output = tmp_path / "freeze_report.json"

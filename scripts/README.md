@@ -119,6 +119,11 @@ mapping to the Compose panels are in
 ## Dataset manifest and feature extraction
 
 ```bash
+# Validate the plan catalogue (no downloads, nothing licence-checked)
+python3 scripts/python/dataset_catalog.py --check
+python3 scripts/python/dataset_catalog.py --modality audio
+
+# Validate an operator manifest against the catalogue/licence registry
 python3 scripts/python/dataset_manifest.py OPERATOR_SUPPLIED/manifest.json
 
 python3 scripts/python/features.py audio \

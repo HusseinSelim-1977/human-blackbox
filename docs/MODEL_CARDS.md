@@ -72,9 +72,9 @@ contract revision in `:core`.
 - **Output:** `[1, 8]` float32 logits → seven class probabilities plus unknown.
 - **Preprocessing:** low-pass gravity estimate (α=0.8), linear acceleration,
   outlier clipping to ±32, gap interpolation in the training path. Android IMU
-  source currently supplies accelerometer only (gyro values are zero), so the
-  declared nine-feature input cannot be populated end to end until gyro capture
-  and window stacking are wired.
+  source pairs accelerometer and gyroscope at 100 Hz (`SensorPipeline.kt`), so
+  all nine features are available per step; stacking 32 steps into the training
+  window remains a training/evaluation-path concern, not a capture gap.
 - **Training data:** licensed IMU/fall datasets with subject-wise splits and
   documented sensor placement/sampling rate. No dataset, license or manifest is
   included.
@@ -83,7 +83,7 @@ contract revision in `:core`.
   operating point.
 - **Limitations:** device orientation/placement, sensor saturation, slow falls,
   non-fall impacts, short 320 ms runtime window versus longer training context,
-  missing gyro signal in current capture.
+  sensor saturation under hard impacts.
 - **Privacy:** IMU samples stay on-device in encrypted evidence; no raw upload
   without consent.
 - **Metrics:** per-class P/R/F1, confusion matrix, missed-event rate, latency,
@@ -127,16 +127,19 @@ contract revision in `:core`.
   are zeroed and masked.
 - **Declared output:** `[1, 11]` float32 = emergency probability, seven type
   probabilities, and three modality contributions.
-- **Contract anomaly (blocking):** `FusionEngine.decide` currently writes four
-  metadata values per modality (11 values per modality, 33 per tick) into a
-  `8 × 27` array, so the serialized input does not match the declared shape and
-  overruns the buffer. This must be reconciled with the matrix contract before
-  compilation or evaluation; no source change was made in this documentation pass.
+- **Shape reconciliation:** verified in code, `FusionEngine.decide` fills eight
+  class values (seven classes + unknown) plus three metadata values per modality,
+  i.e. exactly 27 per tick, and asserts `cursor == base + FEATURES`. The earlier
+  claim of 33 values per tick was a documentation error (D5); no buffer overrun
+  exists.
 - **Preprocessing:** tick history assembled in `:core` contract; hysteresis
   requires three consecutive high ticks (default threshold 0.72) or three low
   ticks (cancel 0.40); a 20 s check-in delay is a code default; emergency
-  probability ≥ 0.90 recommends contact notification. Two-stage action and
-  manual SOS bypass are defined in code, but the app button is an unwired stub.
+  probability ≥ 0.90 recommends contact notification. Manual SOS bypasses the
+  models and is wired to the app (`MainActivity.onSos()`). Known defect D2: the
+  hysteresis counters are not reset in the middle band, so non-consecutive high
+  ticks can confirm; fix is queued for P1.2 and is UNVERIFIED until a Kotlin
+  toolchain runs in CI.
 - **Training data:** operator-supplied synchronized multimodal event logs with
   labels, modality-dropout simulation and subject-wise splits. No data/manifest.
 - **Calibration:** probabilities are clamped, not calibrated; thresholds are

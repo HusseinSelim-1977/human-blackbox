@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    name: Python gate (blocking)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install test dependencies
+        run: python -m pip install --upgrade pip pytest pyyaml
+      - name: Run Python suite
+        run: python -m pytest tests/ -q
+      - name: Validate repository links and metric snippets
+        run: python scripts/python/validate_repo.py
+
+  kotlin:
+    # ADVISORY / NON-EVIDENTIAL: this job is allowed to fail and its result must
+    # never be cited as evidence for C9, C10 or C11. Promotion to blocking is
+    # governed by docs/TOOLCHAIN_RUNBOOK.md.
+    name: Kotlin/Android unit tests (advisory, non-evidential)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.7"
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Android SDK platform 34 and build-tools
+        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - name: Run module unit tests (pinned toolchain)
+        run: |
+          set -o pipefail
+          gradle \
+            :core:testDebugUnitTest \
+            :ml-fusion:testDebugUnitTest \
+            :app:testDebugUnitTest \
+            :data:testDebugUnitTest \
+            :testing:testDebugUnitTest \
+            --no-daemon --stacktrace 2>&1 | tee kotlin-unit-tests.log
+      - name: Upload JUnit XML and logs (always)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kotlin-advisory-junit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            **/build/test-results/testDebugUnitTest/*.xml
+            **/build/reports/tests/testDebugUnitTest/**
+            kotlin-unit-tests.log
+          if-no-files-found: warn
+          retention-days: 14

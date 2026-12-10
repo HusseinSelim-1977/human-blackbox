@@ -13,16 +13,13 @@ import sys
 from pathlib import Path
 from typing import Any
 
-# Deliberately small: an unrecognised licence is rejected rather than guessed.
-ALLOWED_LICENSES = frozenset(
-    {
-        "cc0-1.0",
-        "cc-by-4.0",
-        "cc-by-sa-4.0",
-        "mit",
-        "apache-2.0",
-    }
-)
+try:
+    from licensing import ALLOWED_LICENSES, canonical, check_claims
+except ModuleNotFoundError:  # imported as a module without scripts/python on sys.path
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from licensing import ALLOWED_LICENSES, canonical, check_claims
+
+PROVENANCE_CLASSES = ("REAL", "ACTED", "SYNTHETIC")
 REQUIRED_SPLITS = ("train", "val", "test")
 
 
@@ -40,12 +37,33 @@ def validate(path: Path) -> dict[str, Any]:
     license_id = data.get("license")
     if not isinstance(license_id, str) or not license_id.strip():
         raise ValueError(f"{path}: missing or empty required key 'license'")
-    normalized = license_id.strip().lower()
-    if normalized not in ALLOWED_LICENSES:
-        raise ValueError(
-            f"{path}: unknown license '{license_id}'; allowed: "
-            + ", ".join(sorted(ALLOWED_LICENSES))
-        )
+    try:
+        license_entry = canonical(license_id)
+    except ValueError as exc:
+        raise ValueError(f"{path}: {exc}") from None
+
+    for problem in check_claims(license_entry.id, data):
+        raise ValueError(f"{path}: {problem}")
+
+    dataset_id = data.get("dataset_id")
+    if dataset_id is not None:
+        if not isinstance(dataset_id, str) or not dataset_id.strip():
+            raise ValueError(f"{path}: 'dataset_id' must be a non-empty string when present")
+        try:
+            from dataset_catalog import get as get_dataset
+
+            get_dataset(dataset_id.strip())
+        except ModuleNotFoundError:
+            pass  # catalogue absent in a trimmed checkout; shape still checked
+        except KeyError as exc:
+            raise ValueError(f"{path}: {exc.args[0]}") from None
+
+    provenance_class = data.get("provenance_class")
+    if provenance_class is not None:
+        if not isinstance(provenance_class, str) or provenance_class.strip().upper() not in PROVENANCE_CLASSES:
+            raise ValueError(
+                f"{path}: 'provenance_class' must be one of {', '.join(PROVENANCE_CLASSES)}"
+            )
 
     provenance = data.get("provenance")
     if isinstance(provenance, str):
@@ -95,11 +113,16 @@ def main() -> int:
     except ValueError as exc:
         raise SystemExit(f"INVALID: {exc}") from exc
 
-    license_id = data["license"].strip().lower()
+    license_entry = canonical(data["license"])
     sizes = ", ".join(
         f"{name}={_split_size(data['splits'][name])}" for name in REQUIRED_SPLITS
     )
-    print(f"OK: license={license_id} provenance=present splits={sizes}")
+    print(
+        f"OK: license={license_entry.id} provenance=present splits={sizes} "
+        f"commercial_use={'allowed' if license_entry.commercial_use else 'prohibited'} "
+        f"redistribution={license_entry.redistribution} "
+        f"agreement={'required' if license_entry.requires_agreement else 'not required'}"
+    )
     print("Safe summary only: no paths, identifiers or URLs are printed.")
 
     if args.verify_freeze:

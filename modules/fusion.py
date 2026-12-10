@@ -30,6 +30,13 @@ DEFAULT_TEMPORAL_WINDOW = 0.30  # seconds to consider for temporal coherence
 DEFAULT_TEMPORAL_PRECEDENCE = 0.15  # motion must precede audio by this much
 DEFAULT_Z_SCORE_BOOST = 0.25  # max relative boost per 1 sigma of ambient deviation
 DEFAULT_Z_SCORE_CAP = 3.0  # cap on the averaged |z| used for the boost
+DEFAULT_PERSISTENCE_MS = 1_500.0  # Stage-2 evidence must be sustained this long
+DEFAULT_PERSISTENCE_ALPHA = 0.3  # EMA smoothing when persistence v1 is active
+DEFAULT_POCKET_LUX = 5.0  # at or below this, vision is zero-weighted (dark)
+POCKET_STATES = {
+    "POCKET", "POCKETED", "IN_POCKET", "OCCLUDED", "OCCLUSION",
+    "COVERED", "BLOCKED",
+}
 MIN_FUSION_MODALITIES = 2
 FORMULA = "S_fused = (w_a*p_a + w_m*p_m + w_v_tilde*p_v)/(w_a+w_m+w_v_tilde)"
 
@@ -234,7 +241,7 @@ def resolve_context(
         "temperature": temperature,
         "thermal_excursion": thermal_flag,
         # Configured context thresholds are replay metadata, not measurements.
-        "lux_min": _positive_float(cfg_ctx.get("lux_min"), 5.0),
+        "lux_min": _positive_float(cfg_ctx.get("lux_min"), DEFAULT_POCKET_LUX),
     }
 
 
@@ -268,6 +275,42 @@ def _validation_reason(item: object, weights: dict) -> Optional[str]:
     if str(raw.get("quality", "")).upper() in {"INVALID", "INDETERMINATE"}:
         return "indeterminate_quality"
     return None
+
+
+def _persistence_enabled(config: object) -> bool:
+    """Read the default-OFF ``temporal_persistence_v1`` rollout flag.
+
+    Accepts ``fusion.temporal_persistence_v1``, ``fusion.temporal.persistence_v1``
+    or a top-level ``temporal_persistence_v1``. When absent the legacy path runs
+    unchanged (byte-identical output).
+    """
+    if not isinstance(config, dict):
+        return False
+    fusion = _fusion_section(config)
+    temporal = _named_section(config, "temporal")
+    for value in (
+        fusion.get("temporal_persistence_v1"),
+        temporal.get("persistence_v1"),
+        config.get("temporal_persistence_v1"),
+    ):
+        if value is not None:
+            return _as_bool(value)
+    return False
+
+
+def _proximity_pocketed(proximity: object) -> bool:
+    """True when proximity state indicates pocketed or occluded camera view."""
+    if isinstance(proximity, str):
+        return proximity.strip().upper().replace(" ", "_") in POCKET_STATES
+    if isinstance(proximity, dict):
+        for key in ("state", "status", "proximity", "pocketed", "occluded"):
+            value = proximity.get(key)
+            if isinstance(value, bool) and value and key in {"pocketed", "occluded"}:
+                return True
+            if isinstance(value, str) and _proximity_pocketed(value):
+                return True
+        return False
+    return False
 
 
 class ThermalGuard:
@@ -329,7 +372,26 @@ class Stage2Gate:
         self.proximity_max_distance = _positive_float(
             cfg.get("proximity_max_distance", 2.0), 2.0
         )
+        temporal = _named_section(config, "temporal")
+        self.persistence_enabled = _persistence_enabled(config)
+        self.persistence_ms = _positive_float(
+            cfg.get(
+                "persistence_ms",
+                temporal.get("persistence_ms", DEFAULT_PERSISTENCE_MS),
+            ),
+            DEFAULT_PERSISTENCE_MS,
+        )
+        self.max_gap_ms = _positive_float(
+            temporal.get("max_gap_ms", cfg.get("max_gap_ms", 500.0)), 500.0
+        )
+        self._streak_start: Optional[float] = None
+        self._last_timestamp: Optional[float] = None
         self.trace: List[dict] = []
+
+    def reset(self) -> None:
+        """Clear the Stage-2 persistence streak (caller timestamps only)."""
+        self._streak_start = None
+        self._last_timestamp = None
 
     @staticmethod
     def _proximity_ok(proximity: object, config: "Stage2Gate") -> bool:
@@ -349,6 +411,7 @@ class Stage2Gate:
         tau_pre: object = None,
         lux: object = None,
         proximity: object = None,
+        timestamp_ms: object = None,
     ) -> dict:
         tau = _finite(tau_pre)
         light = _finite(lux)
@@ -363,6 +426,54 @@ class Stage2Gate:
             missing.append("lux")
         if not proximity_ok:
             missing.append("proximity")
+        if not self.persistence_enabled:
+            record = {
+                "tau_pre": tau,
+                "lux": light,
+                "proximity": proximity,
+                "tau_pre_ok": tau_ok,
+                "lux_ok": lux_ok,
+                "proximity_ok": proximity_ok,
+                "conjunction": conjunction,
+                "reason": "gate_passed" if conjunction else "gate_failed:" + ",".join(missing),
+            }
+            self.trace.append(dict(record))
+            return dict(record)
+
+        # Persistence v1: the tau_pre-positive evidence must be continuous for
+        # at least persistence_ms before Stage 2 may trigger. Only caller
+        # timestamps are used; gaps and below-threshold samples reset the timer.
+        time_ms = _finite(timestamp_ms)
+        gap_ms: Optional[float] = None
+        streak_ms = 0.0
+        persistence_ok = False
+        if time_ms is None:
+            self.reset()
+            gate_reason = "invalid_timestamp"
+        elif not tau_ok:
+            self._streak_start = None
+            self._last_timestamp = time_ms
+            gate_reason = "tau_pre_below_threshold"
+        else:
+            if self._last_timestamp is not None:
+                gap_ms = time_ms - self._last_timestamp
+            if (
+                self._streak_start is None
+                or gap_ms is None
+                or gap_ms < 0
+                or gap_ms > self.max_gap_ms
+            ):
+                self._streak_start = time_ms
+            self._last_timestamp = time_ms
+            streak_ms = max(0.0, time_ms - self._streak_start)
+            persistence_ok = streak_ms >= self.persistence_ms
+            if not persistence_ok:
+                gate_reason = "persistence_pending"
+            elif missing:
+                gate_reason = "persistence_satisfied_but_gate_failed:" + ",".join(missing)
+            else:
+                gate_reason = "gate_passed"
+        triggered = bool(conjunction and persistence_ok)
         record = {
             "tau_pre": tau,
             "lux": light,
@@ -371,7 +482,14 @@ class Stage2Gate:
             "lux_ok": lux_ok,
             "proximity_ok": proximity_ok,
             "conjunction": conjunction,
-            "reason": "gate_passed" if conjunction else "gate_failed:" + ",".join(missing),
+            "reason": gate_reason,
+            "gate_reason": gate_reason,
+            "persistence_ms": self.persistence_ms,
+            "streak_ms": streak_ms,
+            "gap_ms": gap_ms,
+            "persistence_ok": persistence_ok,
+            "triggered": triggered,
+            "trigger_state": "stage2_triggered" if triggered else "stage2_blocked",
         }
         self.trace.append(dict(record))
         return dict(record)
@@ -393,8 +511,10 @@ class TemporalGate:
     def __init__(self, config: object = None):
         cfg = _fusion_section(config)
         temporal = _named_section(config, "temporal")
+        self.persistence_enabled = _persistence_enabled(config)
         self.alert_threshold = _positive_float(cfg.get("threshold"), DEFAULT_THRESHOLD)
-        self.alpha = _finite(temporal.get("ema_alpha"), 1.0)
+        default_alpha = DEFAULT_PERSISTENCE_ALPHA if self.persistence_enabled else 1.0
+        self.alpha = _finite(temporal.get("ema_alpha"), default_alpha)
         if self.alpha is None or not 0.0 < self.alpha <= 1.0:
             raise ValueError("ema_alpha must be in (0, 1]")
         self.confirmation_ms = _positive_float(temporal.get("confirmation_ms"), 1_500.0)
@@ -438,11 +558,17 @@ class TemporalGate:
                 "alert": False,
                 "gate_reason": reason,
             }
+            if self.persistence_enabled:
+                record["gate_signal"] = value
+                record["raw_signal_gate"] = True
             self.trace.append(dict(record))
             return dict(record)
 
         self._ema = value if self._ema is None else self.alpha * value + (1.0 - self.alpha) * self._ema
-        high = self._ema >= self.alert_threshold
+        # Persistence v1 gates on the raw signal so a single spike cannot pass;
+        # the EMA is reported for smoothing/trend only.
+        signal = value if self.persistence_enabled else self._ema
+        high = signal >= self.alert_threshold
         gap_ms = None
         if high:
             if self._last_timestamp is not None:
@@ -470,6 +596,10 @@ class TemporalGate:
             "ema_alpha": self.alpha,
             "confirmation_ms": self.confirmation_ms,
         }
+        if self.persistence_enabled:
+            record["gate_signal"] = signal
+            record["raw_signal_gate"] = True
+            record["persistence_v1"] = True
         self.trace.append(dict(record))
         return dict(record)
 
@@ -547,6 +677,7 @@ class FusionStrategy:
         """Fuse modality scores into one FUSION decision (never mutates input)."""
         source = config if isinstance(config, dict) and config else self.config
         cfg = _fusion_section(source)
+        persistence_mode = _persistence_enabled(source)
 
         raw_weights = cfg.get("weights")
         if not isinstance(raw_weights, dict):
@@ -616,14 +747,32 @@ class FusionStrategy:
         ctx = resolve_context(context, first, source)
         thermal_audit = ThermalGuard(source).evaluate(set(selected), ctx)
         suppression_reasons: List[str] = []
-        if ctx["occluded"]:
-            suppression_reasons.append("occlusion")
-        if ctx["lux"] is not None and ctx["lux"] < ctx["lux_min"]:
-            suppression_reasons.append("low_light")
-        if suppression_reasons:
-            ctx["low_light"] = "low_light" in suppression_reasons
+        vision_zero_reasons: List[str] = []
+        if persistence_mode:
+            # Persistence v1: dark (lux <= lux_min) or pocketed/occluded context
+            # zero-weights vision outright; other modalities still evaluate.
+            if ctx["occluded"]:
+                vision_zero_reasons.append("occlusion")
+            if _proximity_pocketed(ctx["proximity"]):
+                ctx["pocketed"] = True
+                vision_zero_reasons.append("proximity_pocketed")
+            if ctx["lux"] is not None and ctx["lux"] <= ctx["lux_min"]:
+                vision_zero_reasons.append("low_light")
+            for zero_reason in vision_zero_reasons:
+                if zero_reason not in suppression_reasons:
+                    suppression_reasons.append(zero_reason)
+            ctx["low_light"] = "low_light" in vision_zero_reasons
+            ctx["vision_zero_weight_reason"] = ",".join(vision_zero_reasons)
+            ctx["vision_zero_weighted"] = bool(vision_zero_reasons)
         else:
-            ctx["low_light"] = False
+            if ctx["occluded"]:
+                suppression_reasons.append("occlusion")
+            if ctx["lux"] is not None and ctx["lux"] < ctx["lux_min"]:
+                suppression_reasons.append("low_light")
+            if suppression_reasons:
+                ctx["low_light"] = "low_light" in suppression_reasons
+            else:
+                ctx["low_light"] = False
         if thermal_audit["suppression_reason"]:
             suppression_reasons.append(thermal_audit["suppression_reason"])
         if len(selected) == 1 and selected:
@@ -632,7 +781,10 @@ class FusionStrategy:
         # Exact context-aware formula: vision is zeroed on occlusion/low light,
         # motion may be down-weighted by the thermal guard, then renormalised.
         weights_tilde = {modality: weights[modality] for modality in selected}
-        if suppression_reasons and VISION in weights_tilde:
+        if persistence_mode:
+            if vision_zero_reasons and VISION in weights_tilde:
+                weights_tilde[VISION] = 0.0
+        elif suppression_reasons and VISION in weights_tilde:
             if ctx["occluded"] or ctx["low_light"]:
                 weights_tilde[VISION] = 0.0
         if thermal_audit["motion_weight_factor"] < 1.0 and MOTION in weights_tilde:
@@ -767,19 +919,20 @@ class FusionSession:
         )
         ctx = audit["context"]
         stage2 = self.stage2.evaluate(
-            tau_pre=ctx.get("tau_pre"), lux=ctx.get("lux"), proximity=ctx.get("proximity")
+            tau_pre=ctx.get("tau_pre"), lux=ctx.get("lux"),
+            proximity=ctx.get("proximity"), timestamp_ms=timestamp_ms,
         )
-        budget = None
-        if stage1_latency_ms is not None:
-            budget = self.budget.observe(stage1_latency_ms)
-            if budget["degraded"]:
-                fusion.raw_features.pop("ambient_boosts", None)
+        if budget and budget["degraded"]:
+            fusion.raw_features.pop("ambient_boosts", None)
+        # Persistence v1 exposes ``triggered`` (sustained Stage 2); the legacy
+        # path falls back to the instantaneous conjunction unchanged.
+        stage2_trigger = bool(stage2.get("triggered", stage2["conjunction"]))
         decision = {
             "fusion": fusion,
             "gate": gate,
             "stage2": stage2,
             "budget": budget,
-            "alert": bool(gate["alert"] and stage2["conjunction"]),
+            "alert": bool(gate["alert"] and stage2_trigger),
         }
         self.trace.append({
             "timestamp_ms": timestamp_ms,

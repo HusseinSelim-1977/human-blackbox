@@ -1,0 +1,8 @@
+# synthetic batterystats verbose format sample (not measured device data)
+Battery History (7% used, 101KB used of 256KB, 21 strings using 1338):
+                    0 (9) RESET:TIME: 2026-05-20-08-00-00
+      +0m00s000ms (2) 100 status=discharging health=good plug=none temp=280 volt=4200
+      +30m00s000ms (2) 096 status=discharging health=good plug=none temp=285 volt=4180
+      +1h00m00s000ms (2) 092 status=discharging health=good plug=none temp=290 volt=4160
+      +1h30m00s000ms (2) 088 status=discharging health=good plug=none temp=295 volt=4140
+      +2h00m00s000ms (2) 083 status=discharging health=good plug=none temp=300 volt=4120

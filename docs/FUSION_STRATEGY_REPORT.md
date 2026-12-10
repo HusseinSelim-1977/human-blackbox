@@ -175,3 +175,12 @@ retire `fusion_enhanced.py`.
 - `/modules/motion_detector.py`: Rolling deque context (maxlen=16)
 - `/modules/audio_detector.py`: 0.975s window with spectral features
 - `/modules/vision_detector.py`: Frame-based pixel statistics
+
+
+## Earlier reports
+
+Two earlier write-ups are superseded by this document and were removed in P1.5:
+the root-level `fusion_strategy_report.md` (an analysis of
+`fusion_enhanced.py`, which is not the shipped engine) and
+`modules/fusion_report.md` (a short verification note). Both remain retrievable
+from git history.

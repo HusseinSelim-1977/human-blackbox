@@ -1,0 +1,43 @@
+Applications Memory Usage (in Kilobytes):
+Uptime: 8234192 Realtime: 19344210
+
+** MEMINFO in pid 2345 [com.example.app] **
+                   Pss  Private  Private  SwapPss      Rss     Heap     Heap     Heap
+                 Total    Dirty    Clean    Dirty    Total     Size    Alloc     Free
+                ------   ------   ------   ------   ------   ------   ------   ------
+  Native Heap    18234    18100        0      120    32000    24576     7424
+  Dalvik Heap     8456     8320        0       64    16384    11234     5150
+ Dalvik Other     3210     3180        0        0     5400
+        Stack      912      912        0        0      920
+       Ashmem        2        0        0        0       12
+      Gfx dev     4096     4096        0        0     8192
+    Other dev       48        0       48        0      512
+     .so mmap     2345      120      800        0    18320
+    .jar mmap      800        0      200        0    12400
+    .apk mmap     1200        0      900        0     8600
+    .ttf mmap      150        0        0        0      600
+    .dex mmap     3600        8     3200        0     9800
+    .oat mmap      980        0      120        0     5600
+    .art mmap     2100     1800       16        0    10200
+   Other mmap      120        4       60        0     1400
+      Unknown     1345     1340        0       20     1400
+        TOTAL    47598    38880     5344      204   126340
+
+ App Summary
+                       Pss(KB)                        Rss(KB)
+                        ------                         ------
+           Java Heap:    10120                          26584
+         Native Heap:    18100                          32000
+                Code:     5148                          55220
+               Stack:      912                            920
+            Graphics:     4096                           8192
+       Private Other:     4832
+              System:     4390
+
+           TOTAL PSS:    47,598            TOTAL RSS:   126340       TOTAL SWAP PSS:      204
+
+ Objects
+               Views:       42         ViewRootImpl:        1
+         AppContexts:        2           Activities:        1
+              Assets:        5        AssetManagers:        0
+       Local Binders:       18        Proxy Binders:       24

@@ -1,0 +1,30 @@
+# Frozen class-taxonomy reconciliation for evaluation packing.
+#
+# This is an a priori projection of the repository's learned class space onto
+# four presentation classes. It is NOT an empirically canonical taxonomy: no
+# clustering, annotation study or dataset statistics were used to derive it.
+# Entries are explicit many-to-one folds, or `abstain` when no defensible
+# single primary class exists. UNKNOWN/abstention is reported separately as an
+# abstention rate and never counted as a ground-truth or primary class.
+#
+# Source classes below are exactly the EventType names in
+# core/src/main/kotlin/com/humanblackbox/core/EventModels.kt. Any change there
+# requires a new version of this file; freeze_verifier.py fails closed on drift.
+version: "2026-12-07.1"
+projection: a_priori
+primary_classes:
+  - fall
+  - vehicular_crash
+  - physical_assault
+  - normal_daily_activity
+abstention_states:
+  - UNKNOWN
+source_to_primary:
+  FALL: fall
+  SUDDEN_IMPACT: abstain
+  MEDICAL_DISTRESS: abstain
+  VERBAL_DISTRESS: abstain
+  PHYSICAL_ASSAULT: physical_assault
+  FIRE_OR_SMOKE: abstain
+  NORMAL: normal_daily_activity
+  UNKNOWN: abstain

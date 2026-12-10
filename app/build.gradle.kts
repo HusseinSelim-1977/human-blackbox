@@ -27,6 +27,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+
+    // LocalModelLoader memory-maps assets via AssetFileDescriptor; compressed
+    // .tflite entries cannot be opened that way and would silently fall back.
+    androidResources { noCompress += "tflite" }
 }
 
 dependencies {
@@ -54,4 +58,36 @@ dependencies {
     // for compilation or for the manual SOS path.
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     implementation("com.google.firebase:firebase-messaging-ktx:24.0.0")
+
+    testImplementation("junit:junit:4.13.2")
+}
+
+// --- Bundled model assets (default OFF) -------------------------------------
+// The runtime loads interpreters from APK assets at `models/*.tflite`
+// (see LocalModelLoader). Real binaries are operator-supplied: nothing in this
+// repository fabricates or downloads them. Place licensed, provenance-recorded
+// assets in `app/src/main/assets/models/` and they are packaged into the APK by
+// the standard Android assets pipeline.
+//
+// Opt in to a fail-closed gate before packaging with:
+//   gradle :app:assembleDebug -PrequireBundledModels=true
+// Without the property the build is unchanged (heuristic fallback is allowed).
+val requireBundledModels =
+    (findProperty("requireBundledModels") as String?)?.toBoolean() ?: false
+
+if (requireBundledModels) {
+    val bundledModelCheck = tasks.register<Exec>("verifyBundledModels") {
+        group = "verification"
+        description = "Fail-closed check that real TFLite assets are present before packaging."
+        workingDir = rootProject.projectDir
+        commandLine(
+            "python3",
+            "scripts/python/check_local_models.py",
+            "--asset-base", "app/src/main/assets",
+            "--require-all",
+        )
+    }
+    afterEvaluate {
+        tasks.named("preBuild") { dependsOn(bundledModelCheck) }
+    }
 }

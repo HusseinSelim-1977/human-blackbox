@@ -1,9 +1,0 @@
-#!/bin/bash
-/usr/lib/jvm/java-27-openjdk/bin/java \
-  -Djava.version=27 \
-  -Djava.vendor=Oracle \
-  -Djava.version.date=2026-11-17 \
-  -Djava.vendor.url=https://adoptium.net \
-  -Djava.home=/usr/lib/jvm/java-27-openjdk \
-  /tmp/gradle-8.7/bin/gradle \
-  "$@"

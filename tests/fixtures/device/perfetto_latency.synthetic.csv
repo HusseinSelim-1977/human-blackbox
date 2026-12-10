@@ -1,0 +1,12 @@
+# synthetic Perfetto trace export format sample (not measured device data)
+name,ts_us,dur_us,latency_ms
+"Choreographer#doFrame",1000000,12500,12.5
+"Choreographer#doFrame",1016000,15000,15.0
+"Choreographer#doFrame",1033000,18200,18.2
+"Choreographer#doFrame",1050000,22100,22.1
+"Choreographer#doFrame",1067000,25000,25.0
+"Choreographer#doFrame",1084000,31400,31.4
+"Choreographer#doFrame",1100000,45000,45.0
+"Choreographer#doFrame",1117000,67300,67.3
+"Choreographer#doFrame",1134000,89100,89.1
+"Choreographer#doFrame",1150000,120500,120.5
