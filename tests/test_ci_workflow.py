@@ -103,6 +103,21 @@ def test_kotlin_job_installs_android_sdk_34():
     assert "build-tools;34.0.0" in commands
 
 
+def test_kotlin_job_does_not_request_removed_tools_package():
+    """setup-android's default "tools platform-tools" fails on current SDK repos."""
+    workflow, _ = _load()
+    kotlin = _job(workflow, "kotlin")
+    setup = _step_using(kotlin, "android-actions/setup-android")[0]
+    packages = str((setup.get("with") or {}).get("packages", "")).split()
+    assert packages, (
+        "set packages explicitly; the action default requests the removed 'tools' package"
+    )
+    assert "tools" not in packages, (
+        "the legacy 'tools' SDK package was removed; sdkmanager exits 1 when it is requested"
+    )
+    assert "platform-tools" in packages
+
+
 def test_kotlin_job_runs_all_named_module_unit_tests():
     workflow, _ = _load()
     kotlin = _job(workflow, "kotlin")

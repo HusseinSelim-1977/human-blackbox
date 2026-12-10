@@ -46,6 +46,11 @@ jobs:
           gradle-version: "8.7"
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          # The action default is "tools platform-tools", but the legacy "tools"
+          # package no longer exists in the current SDK repository. Requesting it
+          # makes sdkmanager exit 1 before our explicit platform install runs.
+          packages: "platform-tools"
       - name: Install Android SDK platform 34 and build-tools
         run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
       - name: Run module unit tests (pinned toolchain)
