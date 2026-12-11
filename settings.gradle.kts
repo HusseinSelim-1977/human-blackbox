@@ -1,17 +1,10 @@
 pluginManagement {
     repositories {
-        google {
-            content {
-                includeGroupBy("com.android.tools.build", "gradle")
-                includeGroupBy("org.jetbrains.kotlin", "kotlin_gradle_plugin")
-                includeGroupBy("org.graalvm", "gradle")
-                includeGroupBy("io.ktor", "ktor")
-                includeGroupBy("org.jetbrains.kotlinx", "kotlinx")
-                includeGroupBy("com.google.firebase", "firebase")
-                includeGroupBy("com.google.android.libraries", "ml")
-                includeGroupBy("com.google.android.libraries", "tensorflowlite")
-            }
-        }
+        // Keep these repositories unfiltered. Repository content filters are an
+        // optional resolution optimisation, and the previous allowlist called a
+        // Gradle API that does not exist (includeGroupBy) while also excluding
+        // groups this build resolves from Google (for example androidx.*).
+        google()
         mavenCentral()
         gradlePluginPortal()
     }
@@ -20,20 +13,8 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(org.gradle.api.initialization.resolve.RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google {
-            content {
-                includeGroupBy("com.android.tools.build", "gradle")
-                includeGroupBy("org.jetbrains.kotlin", "kotlin_gradle_plugin")
-                includeGroupBy("org.graalvm", "gradle")
-                includeGroupBy("io.ktor", "ktor")
-                includeGroupBy("org.jetbrains.kotlinx", "kotlinx")
-                includeGroupBy("com.google.firebase", "firebase")
-                includeGroupBy("com.google.android.libraries", "ml")
-                includeGroupBy("com.google.android.libraries", "tensorflowlite")
-                includeGroupBy("com.google.android.libraries", "tensorflowlite-runtime-kotlin")
-                includeGroupBy("com.google.android.libraries", "tensorflow-lite")
-            }
-        }
+        // See the note in pluginManagement: no content allowlist is used.
+        google()
         mavenCentral()
         gradlePluginPortal()
     }

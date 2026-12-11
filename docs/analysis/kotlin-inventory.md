@@ -6,9 +6,9 @@ Scope: every tracked `*.kt`, `*.kts`, `*.xml` under `core/ sensors/ ml-audio/ ml
 
 | path | language | purpose | public types/functions | callers (grep-verified) | test coverage | known issues |
 | --- | --- | --- | --- | --- | --- | --- |
-| settings.gradle.kts | Gradle Kotlin DSL | Declares 12 included modules and repository policy | `include(...)` | Gradle | NONE | Google repo filters list selected groups only; version catalog absent |
-| build.gradle.kts | Gradle Kotlin DSL | Root plugin versions and `printModules` task | `plugins {}`, `printModules` | Gradle | NONE | GraalVM native plugin declared but disabled in gradle.properties |
-| gradle.properties | Java properties | Build-wide Android/Kotlin/Gradle flags | n/a | Gradle | NONE | Configuration cache enabled; native-image disabled |
+| settings.gradle.kts | Gradle Kotlin DSL | Declares 12 included modules and repository policy | `include(...)` | Gradle | NONE | Repositories unfiltered after removing the non-existent `includeGroupBy` allowlist; version catalog absent |
+| build.gradle.kts | Gradle Kotlin DSL | Root plugin versions and `printModules` task | `plugins {}`, `printModules` | Gradle | NONE | No native-image plugin; plugin versions declared here |
+| gradle.properties | Java properties | Build-wide Android/Kotlin/Gradle flags | n/a | Gradle | NONE | Configuration cache enabled; no native-image plugin/config |
 | app/build.gradle.kts | Gradle Kotlin DSL | `:app` Android application config | dependencies block | Gradle | NONE | minSdk 29/targetSdk 34; firebase-messaging always on classpath; google-services only if json present |
 | app/src/main/AndroidManifest.xml | XML | App manifest, permissions, launcher activity | `MainActivity` | Android runtime | NONE | No service or foregroundServiceType; INTERNET comment says no network I/O |
 | app/src/main/kotlin/com/humanblackbox/app/LiveAdapterBridge.kt | Kotlin | Wires live hardware adapters into `LocalModelRuntime` | `LiveAdapterBridge` | MainActivity | NONE | `start()` collects three flows forever inside `coroutineScope`; no failure handling |

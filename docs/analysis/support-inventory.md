@@ -96,7 +96,7 @@ Suspicious keys requested (explicit): `assumed_model_size`, `assumed_edge_comput
 | Path | What it is | Notes (current/stale/unused) |
 |---|---|---|
 | `README.md` | Main project status/quick-start/safety/module map. | Current in intent but contains stale/conflicting claims: says baseline 159 tests (`README.md:56-58,115-117,147-149`) while latest barrier artifact records 150 (`swarm/results/barrier.md`); says "eight senior specialists" (`README.md:8-10,247-254`) not verifiable from code. Lists `modules/types.py` as shim (true). |
-| `settings.gradle.kts` | Gradle settings: plugin repos, includes 12 modules. | Current for v2 skeleton; includes `:app,:core,:sensors,:ml-audio,:ml-motion,:ml-vision,:ml-fusion,:localruntime,:data,:cloud,:testing,:scripts` (`settings.gradle.kts:41-56`). |
+| `settings.gradle.kts` | Gradle settings: plugin/dependency repositories, includes 12 modules. | Current; repositories are unfiltered (`google()`, `mavenCentral()`, `gradlePluginPortal()`) after removing the invalid `includeGroupBy` allowlist. Includes `:core,:sensors,:ml-audio,:ml-motion,:ml-vision,:ml-fusion,:localruntime,:data,:cloud,:testing,:scripts,:app` (`settings.gradle.kts:25-38`). |
 | `.gitignore` | Ignore rules for backup/cache/runtime artifacts/venv. | Current but narrow; does not ignore `.gradle/`, `local.properties`, `build/` outputs (and `local.properties` exists tracked/unignored risk). Ignores `modules/models/` and encrypted artifacts (`.gitignore:1-15`). |
 | `gradlew` | No-download Gradle shim (POSIX). | Present/executable (`-rwxr-xr-x`); by design delegates to installed Gradle, no wrapper JAR. |
 | `gradlew.bat` | No-download Gradle shim (Windows). | Present. |

@@ -53,6 +53,8 @@ jobs:
           packages: "platform-tools"
       - name: Install Android SDK platform 34 and build-tools
         run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - name: Compile Gradle settings and resolve plugins (fail fast)
+        run: gradle help --no-daemon --stacktrace
       - name: Run module unit tests (pinned toolchain)
         run: |
           set -o pipefail

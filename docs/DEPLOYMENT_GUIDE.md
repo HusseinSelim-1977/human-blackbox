@@ -42,8 +42,9 @@ present here and no Firebase dataset instructions are included.
 `:app` targets SDK 34, minSdk 29, application ID `com.humanblackbox.humanblackbox.v2`.
 Firebase is applied conditionally when `app/google-services.json` exists. The
 root build declares the Google Services plugin; the Gradle plugin set must be
-verified against a real Gradle/SDK installation before building (for example,
-`com.android.kotlin.parcel` in `settings.gradle.kts` needs verification).
+verified against a real Gradle/SDK installation before building. The
+repositories in `settings.gradle.kts` are unfiltered so AGP, Kotlin and
+AndroidX resolve normally.
 
 Illustrative placeholders, not values from this repository:
 

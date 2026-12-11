@@ -272,14 +272,39 @@ Checks: `python3 scripts/python/validate_repo.py` → PASS after the new link.
 
 Added `.github/workflows/ci.yml`:
 
-- `python` job (blocking): Python 3.12, installs numpy/pandas/pyyaml/pytest,
-  runs `python -m pytest tests/ -q` and `python3 scripts/python/validate_repo.py`.
+- `python` job (blocking): Python 3.11, installs pytest, pyyaml and
+  numpy, runs `python -m pytest tests/ -q` and
+  `python3 scripts/python/validate_repo.py`.
 - `kotlin` job (advisory, `continue-on-error: true`): Temurin JDK 17, Gradle 8.7
-  via `gradle/actions/setup-gradle`, runs `:core:testDebugUnitTest` and
-  `:ml-fusion:testDebugUnitTest`. It is explicitly labelled advisory because no
-  Kotlin has ever been compiled in this environment; a red result is reported,
-  not hidden and not claimed as passing.
+  via `gradle/actions/setup-gradle`, runs `:core:testDebugUnitTest`,
+  `:ml-fusion:testDebugUnitTest`, `:app:testDebugUnitTest`,
+  `:data:testDebugUnitTest` and `:testing:testDebugUnitTest`. It is explicitly
+  labelled advisory because no Kotlin has ever been compiled in this
+  environment; a red result is reported, not hidden and not claimed as passing.
 - No secrets are referenced. Workflow YAML parses with `yaml.safe_load`.
+
+### Gradle settings fix (settings evaluation)
+
+`settings.gradle.kts` called a Gradle API that does not exist
+(`includeGroupBy`), so settings evaluation failed before any module was
+configured. Both repository `content { }` allowlists were removed; the
+`google()`, `mavenCentral()` and `gradlePluginPortal()` repositories are now
+unfiltered. The removed allowlist also omitted `androidx.*`, which only Google
+Maven hosts, so correcting the method name alone would not have fixed
+resolution.
+
+The root `build.gradle.kts` also pinned `org.graalvm.buildtools.native` to
+`0.13.0`, a version that has never been published; the never-applied
+declaration and its inert `gradle.properties` switches were removed. The
+advisory job now runs `gradle help` as a fail-fast settings/plugin resolution
+step before the module tests.
+
+Checks: `python -m pytest tests/ -q` → 312 passed;
+`python scripts/python/validate_repo.py` → PASS. An isolated copy of
+`settings.gradle.kts` plus the root plugin block configured successfully with
+Gradle 8.7 / JDK 17 in Docker (`gradle help`, BUILD SUCCESSFUL). This is a
+settings/plugin-resolution check only; no Android module has been configured
+or tested locally, and C9–C11 remain UNVERIFIED. CI result: pending.
 
 ## P1.2 — D2 hysteresis fix (UNVERIFIED: not compiled)
 
