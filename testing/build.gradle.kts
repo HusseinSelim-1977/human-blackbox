@@ -15,6 +15,7 @@ android {
         buildConfigField("String", "STAGE1_P95_BUDGET_MS", "\"[INSERT MEASURED VALUE]\"")
         buildConfigField("String", "DELEGATE_FALLBACK_RATE_BUDGET", "\"[INSERT MEASURED VALUE]\"")
     }
+    buildFeatures { buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
