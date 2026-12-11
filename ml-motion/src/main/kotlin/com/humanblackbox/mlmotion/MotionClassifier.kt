@@ -7,6 +7,7 @@ import com.humanblackbox.core.CLASS_LABELS
 import com.humanblackbox.core.ClassProbability
 import com.humanblackbox.core.Detection
 import com.humanblackbox.core.Modality
+import com.humanblackbox.core.ModalityClassifier
 import com.humanblackbox.sensors.ImuSample
 import org.tensorflow.lite.Interpreter
 import java.io.FileInputStream

@@ -65,7 +65,9 @@ fun createLiveHardwareAdapters(context: Context): LiveHardwareAdapters =
 
 private enum class LinkKey { CAMERA, MICROPHONE, IMU }
 
-private class DefaultLiveHardwareAdapters(context: Context) : LiveHardwareAdapters {
+private class DefaultLiveHardwareAdapters(
+    private val context: Context,
+) : LiveHardwareAdapters {
     private val mainExecutor: Executor = ContextCompat.getMainExecutor(context)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val cameraSource = CameraXVisionSource()
@@ -281,7 +283,7 @@ private class DefaultLiveHardwareAdapters(context: Context) : LiveHardwareAdapte
                 var sumSquares = 0.0
                 for (index in 0 until read) {
                     val sample = samples[index] / 32_768f
-                    sumSquares += sample * sample
+                    sumSquares += (sample * sample).toDouble()
                 }
                 val rms = kotlin.math.sqrt(sumSquares / read)
                 trySend(rms.coerceIn(0f, 1f))

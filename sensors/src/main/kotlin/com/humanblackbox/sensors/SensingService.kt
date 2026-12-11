@@ -38,7 +38,7 @@ abstract class SensingService : LifecycleService() {
         return START_NOT_STICKY
     }
 
-    override fun onBind(intent: Intent?): IBinder? = super.onBind(intent)
+    override fun onBind(intent: Intent): IBinder? = super.onBind(intent)
 
     /** Single kill-switch entry point: stop capture, then drop buffered evidence. */
     fun setModalityEnabled(modality: Modality, enabled: Boolean) {
